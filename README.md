@@ -1,4 +1,4 @@
-> 📦 **Release 下载提示**：请前往对应的 GitLab 仓库查看或下载 Release（GitHub 端暂不重复上传）👉 [https://gitlab.com/xusu616/android_ssh_link_terminal/-/releases](https://gitlab.com/xusu616/android_ssh_link_terminal/-/releases) （[GitLab 仓库主页](https://gitlab.com/xusu616/android_ssh_link_terminal)）
+> **Release 下载** github上传可能和gitlab不同步？ [https://gitlab.com/xusu616/android_ssh_link_terminal/-/releases](https://gitlab.com/xusu616/android_ssh_link_terminal/-/releases) （[GitLab 仓库主页](https://gitlab.com/xusu616/android_ssh_link_terminal)）
 
 # SSH Link Terminal
 
