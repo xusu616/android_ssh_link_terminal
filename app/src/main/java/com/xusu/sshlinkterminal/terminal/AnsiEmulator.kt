@@ -28,7 +28,8 @@ data class TerminalRenderLine(
 data class TerminalSnapshotState(
     val lines: List<TerminalRenderLine>,
     val windowTitle: String,
-    val sequence: Long
+    val sequence: Long,
+    val cursor: TerminalCursor = TerminalCursor(0, 0)
 )
 
 private data class Cell(
@@ -63,6 +64,9 @@ class AnsiEmulator(
 
     private var cursorRow = 0
     private var cursorCol = 0
+    private var cursorVisible = true
+    private var cursorBlinking = true
+    private var cursorShape = TerminalCursorShape.BLOCK
     private var savedCursorRow = 0
     private var savedCursorCol = 0
     private var currentStyle = TerminalStyle()
@@ -212,6 +216,17 @@ class AnsiEmulator(
         resetParserLocked()
     }
 
+    fun resetCursorAppearance() = synchronized(lock) {
+        resetCursorAppearanceLocked()
+        mutationSeq++
+    }
+
+    private fun resetCursorAppearanceLocked() {
+        cursorVisible = true
+        cursorBlinking = true
+        cursorShape = TerminalCursorShape.BLOCK
+    }
+
     /**
      * Leaves the alternate screen buffer if active (e.g. when a TUI process ends due to transport
      * disconnect), restoring the primary screen and scrollback visibility.
@@ -230,6 +245,7 @@ class AnsiEmulator(
         usingAltScreen = false
         cursorRow = 0
         cursorCol = 0
+        resetCursorAppearanceLocked()
         savedCursorRow = 0
         savedCursorCol = 0
         scrollTop = 0
@@ -245,12 +261,33 @@ class AnsiEmulator(
         TerminalSnapshotState(
             lines = snapshotLinesLocked(),
             windowTitle = windowTitle,
-            sequence = mutationSeq
+            sequence = mutationSeq,
+            cursor = snapshotCursorLocked()
         )
     }
 
     fun snapshotLines(): List<TerminalRenderLine> = synchronized(lock) {
         snapshotLinesLocked()
+    }
+
+    private fun snapshotCursorLocked(): TerminalCursor {
+        // Printing in the last column leaves an autowrap-pending cursor at cols until the next glyph.
+        var column = minOf(cursorCol, cols - 1)
+        val row = activeScreen()[cursorRow]
+        if (column > 0 && (row[column].isWideTrail ||
+                (Character.isLowSurrogate(row[column].ch) && Character.isHighSurrogate(row[column - 1].ch)))
+        ) {
+            column--
+        }
+        val wide = isWideChar(row[column].ch) || Character.isHighSurrogate(row[column].ch)
+        return TerminalCursor(
+            lineIndex = (if (usingAltScreen) 0 else scrollback.size) + cursorRow,
+            column = column,
+            visible = cursorVisible,
+            blinking = cursorBlinking,
+            shape = cursorShape,
+            widthColumns = if (wide) 2 else 1
+        )
     }
 
     private fun snapshotLinesLocked(): List<TerminalRenderLine> {
@@ -534,6 +571,18 @@ class AnsiEmulator(
             return
         }
 
+        if (finalChar == 'q' && rawParams.endsWith(' ')) {
+            val style = rawParams.dropLast(1).ifEmpty { "0" }.toIntOrNull() ?: return
+            cursorShape = when (style) {
+                0, 1, 2 -> TerminalCursorShape.BLOCK
+                3, 4 -> TerminalCursorShape.UNDERLINE
+                5, 6 -> TerminalCursorShape.BAR
+                else -> return
+            }
+            cursorBlinking = style == 0 || style % 2 == 1
+            return
+        }
+
         val isPrivate = rawParams.startsWith("?")
         val clean = if (isPrivate) rawParams.substring(1) else rawParams
         val hasDollarIntermediate = clean.endsWith("$")
@@ -545,9 +594,13 @@ class AnsiEmulator(
             when (finalChar) {
                 'h' -> params.forEach { p ->
                     if (p == 1049 || p == 1047 || p == 47) switchToAltScreen(true)
+                    if (p == 25) cursorVisible = true
+                    if (p == 12) cursorBlinking = true
                 }
                 'l' -> params.forEach { p ->
                     if (p == 1049 || p == 1047 || p == 47) switchToAltScreen(false)
+                    if (p == 25) cursorVisible = false
+                    if (p == 12) cursorBlinking = false
                 }
                 'n' -> {
                     if (params.firstOrNull() == 6) {
@@ -556,7 +609,12 @@ class AnsiEmulator(
                 }
                 'p' -> if (hasDollarIntermediate) {
                     val mode = params.firstOrNull() ?: 0
-                    enqueueResponse("\u001B[?$mode;0\$y") // DECRPM: mode not recognized / unset
+                    val status = when (mode) {
+                        25 -> if (cursorVisible) 1 else 2
+                        12 -> if (cursorBlinking) 1 else 2
+                        else -> 0
+                    }
+                    enqueueResponse("\u001B[?$mode;$status\$y")
                 }
             }
             return

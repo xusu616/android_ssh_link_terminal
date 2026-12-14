@@ -96,6 +96,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.State
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateListOf
@@ -167,6 +168,10 @@ import com.xusu.sshlinkterminal.terminal.AnsiEmulator
 import com.xusu.sshlinkterminal.terminal.LinkDetector
 import com.xusu.sshlinkterminal.terminal.NerdFontPacks
 import com.xusu.sshlinkterminal.terminal.TerminalRenderLine
+import com.xusu.sshlinkterminal.terminal.TerminalCursor
+import com.xusu.sshlinkterminal.ui.terminal.cursorTextPosition
+import com.xusu.sshlinkterminal.ui.terminal.drawTerminalCursor
+import com.xusu.sshlinkterminal.ui.terminal.rememberTerminalCursorVisible
 import com.xusu.sshlinkterminal.ui.components.ExternalButtonDeck
 import com.xusu.sshlinkterminal.ui.glass.GlassSideMenuWidth
 import com.xusu.sshlinkterminal.ui.glass.bouncySpringSpec
@@ -339,6 +344,8 @@ fun TerminalScreen(
     val lines = currentSnapshot?.terminalLines.orEmpty()
     val revision = currentSnapshot?.terminalRevision ?: 0L
     val authLink = currentSnapshot?.detectedAuthLink
+    val terminalCursor = if (currentSnapshot?.state == SessionState.CONNECTED) currentSnapshot.cursor else null
+    val cursorVisible = rememberTerminalCursorVisible(activeActionKey, terminalCursor)
     val metrics = remember(
         context,
         uiPreferences.terminalFontSizeSp,
@@ -1165,6 +1172,8 @@ fun TerminalScreen(
                                         lineIdx = lineIdx,
                                         line = line,
                                         metrics = metrics,
+                                        cursor = terminalCursor?.takeIf { it.lineIndex == lineIdx },
+                                        cursorVisible = cursorVisible,
                                         selection = selection,
                                         selectionColor = selectionHighlightColor,
                                         handleColor = accentColor,
@@ -2633,6 +2642,8 @@ private fun TerminalCanvasRow(
     lineIdx: Int,
     line: TerminalRenderLine,
     metrics: TerminalMetrics,
+    cursor: TerminalCursor?,
+    cursorVisible: State<Boolean>,
     selection: TerminalSelection?,
     selectionColor: Color,
     handleColor: Color,
@@ -2645,6 +2656,16 @@ private fun TerminalCanvasRow(
     val rowHeightDp = with(density) { metrics.lineHeightPx.toDp() }
     val charBounds = remember(line, metrics) {
         measureLineCharBoundsPx(line, metrics)
+    }
+    val cursorX = remember(cursor, line, metrics, charBounds) {
+        if (cursor == null) {
+            0f
+        } else if (metrics.useMonospace) {
+            cursor.column * metrics.cellWidthPx
+        } else {
+            val position = cursorTextPosition(line.plainText, cursor.column)
+            charBounds[position.charIndex] + position.extraColumns * metrics.cellWidthPx
+        }
     }
     val linkRegions = remember(line, metrics) {
         buildList {
@@ -2752,11 +2773,10 @@ private fun TerminalCanvasRow(
                 )
             }
         }
-        if (line.spans.isEmpty()) {
-            drawRowSelectionOverlay()
-            return@Canvas
+        if (line.spans.isNotEmpty()) drawTerminalRenderLine(line, metrics)
+        if (cursor != null && cursor.visible && cursorVisible.value) {
+            drawTerminalCursor(cursor, cursorX, metrics.cellWidthPx)
         }
-        drawTerminalRenderLine(line, metrics)
         drawRowSelectionOverlay()
     }
 }

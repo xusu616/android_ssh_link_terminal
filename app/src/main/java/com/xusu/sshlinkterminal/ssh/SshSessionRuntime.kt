@@ -20,6 +20,7 @@ import com.xusu.sshlinkterminal.service.TerminalForegroundService
 import com.xusu.sshlinkterminal.terminal.AnsiEmulator
 import com.xusu.sshlinkterminal.terminal.LinkDetector
 import com.xusu.sshlinkterminal.terminal.TerminalRenderLine
+import com.xusu.sshlinkterminal.terminal.TerminalCursor
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -67,7 +68,8 @@ data class SessionUiSnapshot(
     val windowTitle: String = "",
     val ptyCols: Int = 80,
     val ptyRows: Int = 28,
-    val hasCustomPtySize: Boolean = false
+    val hasCustomPtySize: Boolean = false,
+    val cursor: TerminalCursor? = null
 )
 
 class SshSessionController(
@@ -417,6 +419,7 @@ class SshSessionController(
         }
         emulator.exitAltScreenIfActive()
         emulator.resetParserState()
+        emulator.resetCursorAppearance()
         val jsch = JSch()
         configureIdentities(jsch, host)
         val attemptJob = currentCoroutineContext()[Job]!!
@@ -741,6 +744,7 @@ class SshSessionController(
             _snapshot.update {
                 it.copy(
                     terminalLines = snap.lines,
+                    cursor = snap.cursor,
                     terminalRevision = it.terminalRevision + 1L,
                     windowTitle = snap.windowTitle,
                     ptyCols = lastCols,
