@@ -119,7 +119,8 @@ data class ColorBag(
 data class RttSample(
     val timestampSec: Long,
     val rttMs: Long,
-    val activeSessions: Int
+    val activeSessions: Int,
+    val sessionId: String = ""
 )
 
 enum class ChartWindowRule {

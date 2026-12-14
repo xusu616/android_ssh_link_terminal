@@ -6,6 +6,27 @@ import org.junit.Test
 class AppRepositoryPersistenceTest {
 
     @Test
+    fun `same second samples from three sessions remain independent and replace only their own value`() {
+        val first = RttSample(1000L, 12L, 1, "session-a")
+        val second = RttSample(1000L, 25L, 1, "session-b")
+        val third = RttSample(1000L, 40L, 1, "session-c")
+        var samples = emptyList<RttSample>()
+        listOf(first, second, third, first.copy(rttMs = 15L)).forEach {
+            samples = AppRepository.mergeRttSample(samples, it)
+        }
+        assertEquals(3, samples.size)
+        assertEquals(mapOf("session-a" to 15L, "session-b" to 25L, "session-c" to 40L), samples.associate { it.sessionId to it.rttMs })
+        assertEquals(samples, AppRepository.decodeRttSamplesJson(AppRepository.encodeRttSamplesJson(samples)))
+    }
+
+    @Test
+    fun `legacy RTT history without session identity is preserved`() {
+        val samples = AppRepository.decodeRttSamplesJson("""[{"t":1000,"r":12,"a":1}]""")
+        assertEquals(listOf(RttSample(1000L, 12L, 1)), samples)
+        assertEquals(samples, AppRepository.decodeRttSamplesJson(AppRepository.encodeRttSamplesJson(samples)))
+    }
+
+    @Test
     fun `round-trips RTT samples and filters invalid entries`() {
         val encoded = AppRepository.encodeRttSamplesJson(
             listOf(

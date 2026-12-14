@@ -38,6 +38,7 @@ class AppRepository(context: Context) {
 
     private val _rttSamples = MutableStateFlow(loadRttSamples())
     val rttSamples: StateFlow<List<RttSample>> = _rttSamples.asStateFlow()
+    private val rttLock = Any()
 
     private val _logs = MutableStateFlow(loadLogs())
     val logs: StateFlow<List<AppLogEntry>> = _logs.asStateFlow()
@@ -104,20 +105,13 @@ class AppRepository(context: Context) {
         saveUiPreferences(next)
     }
 
-    fun appendRttSample(rttMs: Long, activeSessions: Int) {
+    fun appendRttSample(rttMs: Long, sessionId: String) = synchronized(rttLock) {
         val nowSec = System.currentTimeMillis() / 1000L
-        val sample = RttSample(nowSec, rttMs.coerceAtLeast(0L), activeSessions)
-        var snapshot: List<RttSample> = emptyList()
-        _rttSamples.update { current ->
-            val next = if (current.lastOrNull()?.timestampSec == nowSec) {
-                current.dropLast(1) + sample
-            } else {
-                (current + sample).takeLast(MAX_RTT_SAMPLES)
-            }
-            snapshot = next
-            next
-        }
-        saveRttSamples(snapshot)
+        val sample = RttSample(nowSec, rttMs, activeSessions = 1, sessionId = sessionId)
+        val updated = mergeRttSample(_rttSamples.value, sample)
+        _rttSamples.value = updated
+        // Serialize persistence along with the update: concurrent sessions must not save an older snapshot last.
+        saveRttSamples(updated)
     }
 
     fun appendLog(level: String, tag: String, message: String) {
@@ -458,6 +452,7 @@ class AppRepository(context: Context) {
                         put("t", item.timestampSec)
                         put("r", item.rttMs)
                         put("a", item.activeSessions)
+                        put("s", item.sessionId)
                     }
                 )
             }
@@ -477,12 +472,17 @@ class AppRepository(context: Context) {
                             RttSample(
                                 timestampSec = ts,
                                 rttMs = obj.optLong("r", 0L).coerceAtLeast(0L),
-                                activeSessions = obj.optInt("a", 0).coerceAtLeast(0)
+                                activeSessions = obj.optInt("a", 0).coerceAtLeast(0),
+                                sessionId = obj.optString("s", "")
                             )
                         )
                     }
                 }.takeLast(MAX_RTT_SAMPLES)
             }.getOrDefault(emptyList())
         }
+
+        internal fun mergeRttSample(current: List<RttSample>, sample: RttSample): List<RttSample> =
+            (current.filterNot { it.sessionId == sample.sessionId && it.timestampSec == sample.timestampSec } + sample)
+                .takeLast(MAX_RTT_SAMPLES)
     }
 }

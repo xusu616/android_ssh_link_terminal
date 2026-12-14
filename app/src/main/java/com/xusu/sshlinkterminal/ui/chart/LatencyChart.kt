@@ -2,8 +2,19 @@ package com.xusu.sshlinkterminal.ui.chart
 
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.tween
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -11,7 +22,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.text.TextStyle
@@ -48,6 +59,8 @@ import com.patrykandpatrick.vico.compose.common.component.rememberShapeComponent
 import com.patrykandpatrick.vico.compose.common.data.ExtraStore
 import com.xusu.sshlinkterminal.data.ChartWindowRule
 import com.xusu.sshlinkterminal.data.RttSample
+import com.xusu.sshlinkterminal.data.SessionState
+import com.xusu.sshlinkterminal.ssh.SessionUiSnapshot
 import kotlinx.coroutines.delay
 import java.time.Instant
 import java.time.LocalDateTime
@@ -61,6 +74,13 @@ import kotlin.math.roundToInt
 private val AXIS_TIME_SECONDS = DateTimeFormatter.ofPattern("HH:mm:ss", Locale.US)
 private val AXIS_TIME_MINUTES = DateTimeFormatter.ofPattern("HH:mm", Locale.US)
 private val AXIS_DATE_TIME = DateTimeFormatter.ofPattern("MM-dd HH:mm", Locale.US)
+private val OFFLINE_LINE_COLOR = Color(0xFF64748B)
+
+private fun sessionLatencyColor(sessionId: String): Color {
+    // A 137-degree step keeps consecutive session IDs visually distinct without changing colors on removal.
+    val hue = Math.floorMod(sessionId.hashCode().toLong() * 137L, 360L).toFloat()
+    return Color.hsv(hue, saturation = 0.6f, value = 0.95f)
+}
 
 private fun formatLatencyAxisTime(value: Double, spanSec: Double): String {
     val dt = LocalDateTime.ofInstant(Instant.ofEpochSecond(value.toLong()), ZoneId.systemDefault())
@@ -136,9 +156,9 @@ private class PeakLatencyMarker(
 @Composable
 fun SshLatencyChart(
     samples: List<RttSample>,
+    sessions: Collection<SessionUiSnapshot>,
     windowRule: ChartWindowRule,
     accentColor: Color,
-    secondaryColor: Color,
     modifier: Modifier = Modifier,
     animateAxisSwitch: Boolean = true
 ) {
@@ -155,60 +175,38 @@ fun SshLatencyChart(
             isWindowTransition = false
         }
     }
-    val displaySamples = remember(samples, windowRule) {
-        when {
-            samples.size >= 2 -> {
-                val latestTs = samples.last().timestampSec
-                val horizonSec = when (windowRule) {
-                    ChartWindowRule.MINUTE -> 60L
-                    ChartWindowRule.HOUR -> 3_600L
-                    ChartWindowRule.DAY -> 86_400L
-                }
-                val windowed = samples.filter { it.timestampSec >= latestTs - horizonSec }
-                when (windowRule) {
-                    ChartWindowRule.MINUTE -> {
-                        if (windowed.size >= 2) windowed else samples.takeLast(minOf(samples.size, 6))
-                    }
-                    ChartWindowRule.HOUR -> {
-                        val base = if (windowed.size >= 2) windowed else samples
-                        base.takeLast(120)
-                    }
-                    ChartWindowRule.DAY -> samples
-                }
-            }
-            samples.size == 1 -> {
-                val first = samples.first()
-                listOf(
-                    first.copy(timestampSec = first.timestampSec - 5L),
-                    first
-                )
-            }
-            else -> {
-                val now = System.currentTimeMillis() / 1000L
-                listOf(
-                    RttSample(timestampSec = now - 60L, rttMs = 0L, activeSessions = 0),
-                    RttSample(timestampSec = now, rttMs = 0L, activeSessions = 0)
-                )
-            }
+    var nowSec by remember { mutableStateOf(System.currentTimeMillis() / 1000L) }
+    LaunchedEffect(Unit) {
+        while (true) {
+            delay(1000L)
+            nowSec = System.currentTimeMillis() / 1000L
         }
     }
-
-    val peakSample = remember(displaySamples) {
-        displaySamples.maxByOrNull { it.rttMs }
+    // Terminal output changes snapshots frequently; only connection metadata can invalidate the chart model.
+    val connections = sessions.sortedWith(compareBy<SessionUiSnapshot> { it.hostId }.thenBy { it.sessionIndex }).map {
+        LatencyConnection(
+            sessionId = it.sessionId,
+            label = if (it.sessionIndex <= 1) it.hostName else "${it.hostName} #${it.sessionIndex}",
+            state = it.state,
+            connectedSinceMillis = it.connectedSinceMillis
+        )
     }
+    val chartData = remember(samples, connections, windowRule, nowSec) {
+        buildLatencyChartData(samples, connections, windowRule, nowSec)
+    }
+    val measuredSeries = chartData.measuredSeries
+    val peakSample = remember(measuredSeries) { measuredSeries.flatMap { it.samples }.maxByOrNull { it.rttMs } }
 
-    LaunchedEffect(displaySamples) {
-        val xs = displaySamples.map { it.timestampSec.toDouble() }
-        val ys = displaySamples.map { it.rttMs.toDouble() }
-        var runningSum = 0.0
-        val rollingAvgLine = displaySamples.mapIndexed { idx, sample ->
-            runningSum += sample.rttMs.toDouble()
-            runningSum / (idx + 1).toDouble()
-        }
+    LaunchedEffect(chartData) {
         modelProducer.runTransaction {
             lineSeries {
-                series(xs, ys)
-                series(xs, rollingAvgLine)
+                measuredSeries.forEach { connection ->
+                    series(connection.samples.map { it.timestampSec }, connection.samples.map { it.rttMs })
+                }
+                if (chartData.showOfflineBaseline) {
+                    // This is an offline indicator, never a synthetic RTT measurement or persisted sample.
+                    series(listOf(chartData.startSec, chartData.endSec), listOf(0, 0))
+                }
             }
         }
     }
@@ -224,8 +222,12 @@ fun SshLatencyChart(
             "${value.roundToInt()} ms"
         }
     }
-    val rangeProvider = remember {
+    val rangeProvider = remember(chartData.startSec, chartData.endSec) {
         object : CartesianLayerRangeProvider {
+            override fun getMinX(minX: Double, maxX: Double, extraStore: ExtraStore): Double = chartData.startSec.toDouble()
+
+            override fun getMaxX(minX: Double, maxX: Double, extraStore: ExtraStore): Double = chartData.endSec.toDouble()
+
             override fun getMinY(minY: Double, maxY: Double, extraStore: ExtraStore): Double = 0.0
 
             override fun getMaxY(minY: Double, maxY: Double, extraStore: ExtraStore): Double =
@@ -240,8 +242,9 @@ fun SshLatencyChart(
         }
     }
 
-    val peakHalo = rememberShapeComponent(fill = Fill(accentColor.copy(alpha = 0.22f)), shape = CircleShape)
-    val peakDot = rememberShapeComponent(fill = Fill(accentColor), shape = CircleShape)
+    val peakColor = peakSample?.let { sessionLatencyColor(it.sessionId) } ?: accentColor
+    val peakHalo = rememberShapeComponent(fill = Fill(peakColor.copy(alpha = 0.22f)), shape = CircleShape)
+    val peakDot = rememberShapeComponent(fill = Fill(peakColor), shape = CircleShape)
     val peakMarker = remember(peakHalo, peakDot, peakSample) {
         PeakLatencyMarker(
             halo = peakHalo,
@@ -252,75 +255,87 @@ fun SshLatencyChart(
         )
     }
 
-    CartesianChartHost(
-        chart = rememberCartesianChart(
-            rememberLineCartesianLayer(
-                rangeProvider = rangeProvider,
-                lineProvider = LineCartesianLayer.LineProvider.series(
-                    LineCartesianLayer.rememberLine(
-                        fill = LineCartesianLayer.LineFill.single(Fill(accentColor)),
-                        stroke = LineCartesianLayer.LineStroke.Continuous(
-                            thickness = 2.5.dp,
-                            cap = StrokeCap.Round
-                        ),
-                        areaFill = LineCartesianLayer.AreaFill.double(
-                            topFill = Fill(
-                                Brush.verticalGradient(
-                                    0f to accentColor.copy(alpha = 0.34f),
-                                    0.75f to accentColor.copy(alpha = 0.08f),
-                                    1f to Color.Transparent
-                                )
-                            ),
-                            bottomFill = Fill.Transparent
-                        ),
-                        interpolator = LineCartesianLayer.Interpolator.cubic(curvature = 0.35f)
+    val chartLines = measuredSeries.map { connection ->
+        val color = sessionLatencyColor(connection.sessionId)
+        val point = rememberShapeComponent(fill = Fill(color), shape = CircleShape)
+        LineCartesianLayer.rememberLine(
+            fill = LineCartesianLayer.LineFill.single(Fill(color)),
+            stroke = LineCartesianLayer.LineStroke.Continuous(thickness = 2.dp, cap = StrokeCap.Round),
+            pointProvider = LineCartesianLayer.PointProvider.single(LineCartesianLayer.Point(point, 3.dp))
+        )
+    }.toMutableList()
+    if (chartData.showOfflineBaseline) {
+        chartLines += LineCartesianLayer.rememberLine(
+            fill = LineCartesianLayer.LineFill.single(Fill(OFFLINE_LINE_COLOR)),
+            stroke = LineCartesianLayer.LineStroke.Continuous(thickness = 1.5.dp)
+        )
+    }
+
+    Column(modifier = modifier, verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        CartesianChartHost(
+            chart = rememberCartesianChart(
+                rememberLineCartesianLayer(
+                    rangeProvider = rangeProvider,
+                    lineProvider = LineCartesianLayer.LineProvider.series(chartLines)
+                ),
+                startAxis = VerticalAxis.rememberStart(
+                    guideline = null,
+                    label = rememberAxisLabelComponent(
+                        overflow = TextOverflow.Visible,
+                        style = TextStyle(fontSize = 10.sp, color = axisLabelColor)
                     ),
-                    LineCartesianLayer.rememberLine(
-                        fill = LineCartesianLayer.LineFill.single(Fill(secondaryColor.copy(alpha = 0.72f))),
-                        stroke = LineCartesianLayer.LineStroke.Continuous(
-                            thickness = 1.6.dp,
-                            cap = StrokeCap.Round
-                        ),
-                        interpolator = LineCartesianLayer.Interpolator.cubic(curvature = 0.35f)
-                    )
-                )
-            ),
-            startAxis = VerticalAxis.rememberStart(
-                guideline = null,
-                label = rememberAxisLabelComponent(
-                    overflow = TextOverflow.Visible,
-                    style = TextStyle(fontSize = 10.sp, color = axisLabelColor)
+                    size = BaseAxis.Size.Fixed(54.dp),
+                    valueFormatter = yFormatter
                 ),
-                size = BaseAxis.Size.Fixed(54.dp),
-                valueFormatter = yFormatter
-            ),
-            bottomAxis = HorizontalAxis.rememberBottom(
-                line = null,
-                guideline = null,
-                label = rememberAxisLabelComponent(
-                    overflow = TextOverflow.Visible,
-                    style = TextStyle(fontSize = 10.sp, fontWeight = FontWeight.Medium, color = axisLabelColor)
+                bottomAxis = HorizontalAxis.rememberBottom(
+                    line = null,
+                    guideline = null,
+                    label = rememberAxisLabelComponent(
+                        overflow = TextOverflow.Visible,
+                        style = TextStyle(fontSize = 10.sp, fontWeight = FontWeight.Medium, color = axisLabelColor)
+                    ),
+                    itemPlacer = itemPlacer,
+                    valueFormatter = xFormatter
                 ),
-                itemPlacer = itemPlacer,
-                valueFormatter = xFormatter
+                layerPadding = { CartesianLayerPadding() },
+                persistentMarkers = {
+                    if (peakSample != null && peakSample.rttMs > 0L) {
+                        peakMarker.at(peakSample.timestampSec.toDouble())
+                    }
+                }
             ),
-            layerPadding = { CartesianLayerPadding() },
-            persistentMarkers = {
-                if (peakSample != null && peakSample.rttMs > 0L) {
-                    peakMarker.at(peakSample.timestampSec.toDouble())
+            modelProducer = modelProducer,
+            modifier = Modifier.fillMaxWidth().weight(1f),
+            zoomState = rememberVicoZoomState(zoomEnabled = false, initialZoom = Zoom.Content),
+            scrollState = rememberVicoScrollState(scrollEnabled = false),
+            // Animate axis compression/expansion on M/H/D switches when enabled, while keeping live sample appends jitter-free.
+            animationSpec = if (animateAxisSwitch && isWindowTransition) {
+                tween(durationMillis = 360, easing = FastOutSlowInEasing)
+            } else {
+                null
+            },
+            animateIn = false
+        )
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            chartData.sessions.forEach { connection ->
+                val color = if (connection.connected) sessionLatencyColor(connection.sessionId) else OFFLINE_LINE_COLOR
+                val status = when {
+                    connection.state == SessionState.CONNECTING -> "连接中"
+                    connection.state == SessionState.RECONNECTING -> "重连中"
+                    connection.state == SessionState.AWAITING_INPUT || connection.state == SessionState.AWAITING_OAUTH -> "等待认证"
+                    !connection.connected -> "已断开"
+                    connection.samples.isEmpty() -> "等待采样"
+                    else -> "${connection.samples.last().rttMs}ms"
+                }
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Box(Modifier.size(7.dp).background(color, CircleShape))
+                    Spacer(Modifier.width(4.dp))
+                    Text("${connection.label} · $status", color = color, fontSize = 10.sp)
                 }
             }
-        ),
-        modelProducer = modelProducer,
-        modifier = modifier,
-        zoomState = rememberVicoZoomState(zoomEnabled = false, initialZoom = Zoom.Content),
-        scrollState = rememberVicoScrollState(scrollEnabled = false),
-        // Animate axis compression/expansion on M/H/D switches when enabled, while keeping live sample appends jitter-free.
-        animationSpec = if (animateAxisSwitch && isWindowTransition) {
-            tween(durationMillis = 360, easing = FastOutSlowInEasing)
-        } else {
-            null
-        },
-        animateIn = animateAxisSwitch
-    )
+            if (chartData.showOfflineBaseline) {
+                Text("灰线：离线 / 暂无采样，不代表 0ms", color = OFFLINE_LINE_COLOR, fontSize = 10.sp)
+            }
+        }
+    }
 }

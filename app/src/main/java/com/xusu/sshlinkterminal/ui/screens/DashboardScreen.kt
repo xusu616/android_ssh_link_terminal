@@ -335,17 +335,13 @@ fun DashboardScreen(
                                         style = MaterialTheme.typography.titleSmall,
                                         fontWeight = FontWeight.Bold
                                     )
-                                    val latestRtt = rttSamples.lastOrNull()?.rttMs
-                                    val avgRtt = if (rttSamples.isNotEmpty()) {
-                                        rttSamples.map { it.rttMs }.average()
-                                    } else {
-                                        null
-                                    }
+                                    val connectedSessions = sessions.values.filter { it.state == SessionState.CONNECTED }
+                                    val currentRtts = connectedSessions.mapNotNull { it.lastRttMs }
                                     Text(
-                                        text = if (latestRtt != null && avgRtt != null) {
-                                            "实时 ${latestRtt}ms · 均值 ${String.format(Locale.US, "%.1f", avgRtt)}ms"
-                                        } else {
-                                            "开启连接后实时采集 SSH 心跳"
+                                        text = when {
+                                            connectedSessions.isEmpty() -> "已断开 · 灰线表示离线"
+                                            currentRtts.isEmpty() -> "${connectedSessions.size} 条在线 · 等待心跳采样"
+                                            else -> "${connectedSessions.size} 条在线 · 均值 ${String.format(Locale.US, "%.1f", currentRtts.average())}ms"
                                         },
                                         color = Color(0xFF94A3B8),
                                         style = MaterialTheme.typography.labelSmall
@@ -360,13 +356,13 @@ fun DashboardScreen(
 
                             SshLatencyChart(
                                 samples = rttSamples,
+                                sessions = sessions.values,
                                 windowRule = chartWindow,
                                 accentColor = outlineAccent,
-                                secondaryColor = secondaryColor,
                                 animateAxisSwitch = uiPreferences.chartAxisAnimation,
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .height(148.dp)
+                                    .height(190.dp)
                             )
 
                             Row(
