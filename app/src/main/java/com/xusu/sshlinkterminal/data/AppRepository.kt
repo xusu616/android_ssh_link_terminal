@@ -157,7 +157,8 @@ class AppRepository(context: Context) {
                     autoReconnect = obj.optBoolean("autoReconnect", true),
                     pinInDaemon = obj.optBoolean("pinInDaemon", true),
                     tag = obj.optString("tag", "LAN"),
-                    localForwardSpec = obj.optString("localForwardSpec", "")
+                    localForwardSpec = obj.optString("localForwardSpec", ""),
+                    chartColorArgb = if (obj.isNull("chartColorArgb")) null else obj.getInt("chartColorArgb")
                 )
             }
             if (!prefs.getBoolean(KEY_MIGRATED_LEGACY_TMUX_V1, false)) {
@@ -202,6 +203,7 @@ class AppRepository(context: Context) {
                 put("pinInDaemon", host.pinInDaemon)
                 put("tag", host.tag)
                 put("localForwardSpec", host.localForwardSpec)
+                put("chartColorArgb", host.chartColorArgb ?: JSONObject.NULL)
             })
         }
         prefs.edit { putString(KEY_HOSTS, arr.toString()) }

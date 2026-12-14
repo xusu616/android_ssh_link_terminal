@@ -48,7 +48,8 @@ data class HostProfile(
     val autoReconnect: Boolean = true,
     val pinInDaemon: Boolean = true,
     val tag: String = "LAN",
-    val localForwardSpec: String = ""
+    val localForwardSpec: String = "",
+    val chartColorArgb: Int? = null
 )
 
 data class SshKeyRecord(

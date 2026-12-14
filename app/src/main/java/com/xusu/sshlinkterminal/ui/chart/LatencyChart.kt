@@ -18,6 +18,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -75,12 +76,6 @@ private val AXIS_TIME_SECONDS = DateTimeFormatter.ofPattern("HH:mm:ss", Locale.U
 private val AXIS_TIME_MINUTES = DateTimeFormatter.ofPattern("HH:mm", Locale.US)
 private val AXIS_DATE_TIME = DateTimeFormatter.ofPattern("MM-dd HH:mm", Locale.US)
 private val OFFLINE_LINE_COLOR = Color(0xFF64748B)
-
-private fun sessionLatencyColor(sessionId: String): Color {
-    // A 137-degree step keeps consecutive session IDs visually distinct without changing colors on removal.
-    val hue = Math.floorMod(sessionId.hashCode().toLong() * 137L, 360L).toFloat()
-    return Color.hsv(hue, saturation = 0.6f, value = 0.95f)
-}
 
 private fun formatLatencyAxisTime(value: Double, spanSec: Double): String {
     val dt = LocalDateTime.ofInstant(Instant.ofEpochSecond(value.toLong()), ZoneId.systemDefault())
@@ -157,6 +152,7 @@ private class PeakLatencyMarker(
 fun SshLatencyChart(
     samples: List<RttSample>,
     sessions: Collection<SessionUiSnapshot>,
+    hostCurveColors: Map<String, Color>,
     windowRule: ChartWindowRule,
     accentColor: Color,
     modifier: Modifier = Modifier,
@@ -175,7 +171,7 @@ fun SshLatencyChart(
             isWindowTransition = false
         }
     }
-    var nowSec by remember { mutableStateOf(System.currentTimeMillis() / 1000L) }
+    var nowSec by remember { mutableLongStateOf(System.currentTimeMillis() / 1000L) }
     LaunchedEffect(Unit) {
         while (true) {
             delay(1000L)
@@ -194,6 +190,7 @@ fun SshLatencyChart(
     val chartData = remember(samples, connections, windowRule, nowSec) {
         buildLatencyChartData(samples, connections, windowRule, nowSec)
     }
+    val sessionColors = sessions.associate { it.sessionId to (hostCurveColors[it.hostId] ?: accentColor) }
     val measuredSeries = chartData.measuredSeries
     val peakSample = remember(measuredSeries) { measuredSeries.flatMap { it.samples }.maxByOrNull { it.rttMs } }
 
@@ -242,7 +239,7 @@ fun SshLatencyChart(
         }
     }
 
-    val peakColor = peakSample?.let { sessionLatencyColor(it.sessionId) } ?: accentColor
+    val peakColor = peakSample?.let { sessionColors.getValue(it.sessionId) } ?: accentColor
     val peakHalo = rememberShapeComponent(fill = Fill(peakColor.copy(alpha = 0.22f)), shape = CircleShape)
     val peakDot = rememberShapeComponent(fill = Fill(peakColor), shape = CircleShape)
     val peakMarker = remember(peakHalo, peakDot, peakSample) {
@@ -256,7 +253,7 @@ fun SshLatencyChart(
     }
 
     val chartLines = measuredSeries.map { connection ->
-        val color = sessionLatencyColor(connection.sessionId)
+        val color = sessionColors.getValue(connection.sessionId)
         val point = rememberShapeComponent(fill = Fill(color), shape = CircleShape)
         LineCartesianLayer.rememberLine(
             fill = LineCartesianLayer.LineFill.single(Fill(color)),
@@ -318,7 +315,7 @@ fun SshLatencyChart(
         )
         FlowRow(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
             chartData.sessions.forEach { connection ->
-                val color = if (connection.connected) sessionLatencyColor(connection.sessionId) else OFFLINE_LINE_COLOR
+                val color = if (connection.connected) sessionColors.getValue(connection.sessionId) else OFFLINE_LINE_COLOR
                 val status = when {
                     connection.state == SessionState.CONNECTING -> "连接中"
                     connection.state == SessionState.RECONNECTING -> "重连中"

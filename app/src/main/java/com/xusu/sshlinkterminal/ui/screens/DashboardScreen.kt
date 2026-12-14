@@ -74,6 +74,7 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.luminance
+import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
@@ -99,6 +100,8 @@ import com.xusu.sshlinkterminal.ssh.SessionUiSnapshot
 import com.xusu.sshlinkterminal.ssh.KnownHostKey
 import com.xusu.sshlinkterminal.ssh.KnownHostKeyStore
 import com.xusu.sshlinkterminal.ui.chart.SshLatencyChart
+import com.xusu.sshlinkterminal.ui.components.CurveColorButton
+import com.xusu.sshlinkterminal.ui.components.CurveColorDialog
 import com.xusu.sshlinkterminal.ui.glass.GuardianControlButton
 import com.xusu.sshlinkterminal.ui.glass.NarrowGlassRail
 import com.xusu.sshlinkterminal.ui.glass.NarrowRailWidth
@@ -141,6 +144,7 @@ fun DashboardScreen(
     val hazeState = rememberHazeState()
     var chartWindow by remember { mutableStateOf(ChartWindowRule.MINUTE) }
     var editingHost by remember { mutableStateOf<HostProfile?>(null) }
+    var colorEditingHost by remember { mutableStateOf<HostProfile?>(null) }
     var showCreateHost by remember { mutableStateOf(false) }
 
     val activeSessionsCount = sessions.values.count {
@@ -163,6 +167,12 @@ fun DashboardScreen(
         accentColor
     }
     val secondaryColor = if (colorBag.useM3Color) MaterialTheme.colorScheme.secondary else colorBag.muted
+    val photoCurveColors = remember(colorBag) { listOf(colorBag.vibrant, colorBag.muted, colorBag.lightMuted) }
+    val hostCurveColors = remember(hosts, photoCurveColors) {
+        hosts.mapIndexed { index, host ->
+            host.id to (host.chartColorArgb?.let { Color(it) } ?: photoCurveColors[index % photoCurveColors.size])
+        }.toMap()
+    }
     val guardianActive = guardStatus.foregroundServiceRunning || hasRunningConnections
 
     Box(modifier = modifier.fillMaxSize()) {
@@ -357,6 +367,7 @@ fun DashboardScreen(
                             SshLatencyChart(
                                 samples = rttSamples,
                                 sessions = sessions.values,
+                                hostCurveColors = hostCurveColors,
                                 windowRule = chartWindow,
                                 accentColor = outlineAccent,
                                 animateAxisSwitch = uiPreferences.chartAxisAnimation,
@@ -425,12 +436,14 @@ fun DashboardScreen(
                             snapshot = snap,
                             sessionCount = hostSessions.size,
                             accentColor = accentColor,
+                            curveColor = hostCurveColors.getValue(host.id),
                             hazeState = hazeState,
                             blurRadius = uiPreferences.blurRadius,
                             useGlass = uiPreferences.showWallpaper,
                             onOpenTerminal = { onOpenTerminalScreen(host.id) },
                             onDisconnect = { onDisconnectHost(host.id) },
                             onEdit = { editingHost = host },
+                            onPickCurveColor = { colorEditingHost = host },
                             onDelete = { onDeleteHost(host.id) }
                         )
                     }
@@ -455,6 +468,8 @@ fun DashboardScreen(
         HostEditorDialog(
             initial = editingHost,
             keys = keys,
+            defaultCurveColor = editingHost?.let { hostCurveColors.getValue(it.id) }
+                ?: photoCurveColors[hosts.size % photoCurveColors.size],
             onReadHostKey = onReadHostKey,
             onForgetHostKey = onForgetHostKey,
             onDismiss = {
@@ -465,6 +480,16 @@ fun DashboardScreen(
                 onSaveHost(saved)
                 showCreateHost = false
                 editingHost = null
+            }
+        )
+    }
+    colorEditingHost?.let { host ->
+        CurveColorDialog(
+            initialColor = hostCurveColors.getValue(host.id),
+            onDismiss = { colorEditingHost = null },
+            onConfirm = { color ->
+                onSaveHost(host.copy(chartColorArgb = color.toArgb()))
+                colorEditingHost = null
             }
         )
     }
@@ -506,12 +531,14 @@ private fun HostProfileCard(
     snapshot: SessionUiSnapshot?,
     sessionCount: Int = 0,
     accentColor: Color,
+    curveColor: Color,
     hazeState: HazeState,
     blurRadius: Float,
     useGlass: Boolean,
     onOpenTerminal: () -> Unit,
     onDisconnect: () -> Unit,
     onEdit: () -> Unit,
+    onPickCurveColor: () -> Unit,
     onDelete: () -> Unit
 ) {
     val state = snapshot?.state ?: SessionState.IDLE
@@ -616,6 +643,7 @@ private fun HostProfileCard(
                 )
 
                 Row(verticalAlignment = Alignment.CenterVertically) {
+                    CurveColorButton(curveColor, onClick = onPickCurveColor)
                     IconButton(onClick = onEdit, modifier = Modifier.size(34.dp)) {
                         Icon(Icons.Rounded.Edit, contentDescription = "编辑", tint = Color(0xFF94A3B8), modifier = Modifier.size(18.dp))
                     }
@@ -664,7 +692,8 @@ private data class HostEditorFields(
     val keepAliveSec: String,
     val autoReconnect: Boolean,
     val pinInDaemon: Boolean,
-    val tag: String
+    val tag: String,
+    val chartColorArgb: Int?
 )
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -672,6 +701,7 @@ private data class HostEditorFields(
 fun HostEditorDialog(
     initial: HostProfile?,
     keys: List<SshKeyRecord>,
+    defaultCurveColor: Color,
     onReadHostKey: (String, Int) -> Result<KnownHostKey?>,
     onForgetHostKey: (String, Int) -> Result<Unit>,
     onDismiss: () -> Unit,
@@ -691,13 +721,15 @@ fun HostEditorDialog(
             keepAliveSec = (initial?.keepAliveIntervalSec ?: 15).toString(),
             autoReconnect = initial?.autoReconnect ?: true,
             pinInDaemon = initial?.pinInDaemon ?: true,
-            tag = initial?.tag ?: "LAN"
+            tag = initial?.tag ?: "LAN",
+            chartColorArgb = initial?.chartColorArgb
         )
     }
     var fields by remember { mutableStateOf(originalFields) }
     val originalPassword = remember { VaultCrypto.decrypt(initial?.encryptedPassword) }
     var password by remember { mutableStateOf(originalPassword) }
     var keyMenuExpanded by remember { mutableStateOf(false) }
+    var showCurveColorPicker by remember { mutableStateOf(false) }
     var hostKeyRevision by remember { mutableStateOf(0) }
     var forgettingHostKey by remember { mutableStateOf<Pair<String, Int>?>(null) }
     val host = fields.host
@@ -734,6 +766,13 @@ fun HostEditorDialog(
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth()
                 )
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text("曲线颜色", modifier = Modifier.weight(1f))
+                    CurveColorButton(
+                        color = fields.chartColorArgb?.let { Color(it) } ?: defaultCurveColor,
+                        onClick = { showCurveColorPicker = true }
+                    )
+                }
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     OutlinedTextField(
                         value = host,
@@ -941,7 +980,8 @@ fun HostEditorDialog(
                         autoReconnect = fields.autoReconnect,
                         pinInDaemon = fields.pinInDaemon,
                         tag = fields.tag,
-                        localForwardSpec = fields.localForwardSpec.trim()
+                        localForwardSpec = fields.localForwardSpec.trim(),
+                        chartColorArgb = fields.chartColorArgb
                     )
                     onSave(finalProfile)
                 }
@@ -951,6 +991,17 @@ fun HostEditorDialog(
             TextButton(onClick = dismissEditor) { Text("取消") }
         }
     )
+
+    if (showCurveColorPicker) {
+        CurveColorDialog(
+            initialColor = fields.chartColorArgb?.let { Color(it) } ?: defaultCurveColor,
+            onDismiss = { showCurveColorPicker = false },
+            onConfirm = { color ->
+                fields = fields.copy(chartColorArgb = color.toArgb())
+                showCurveColorPicker = false
+            }
+        )
+    }
 
     forgettingHostKey?.let { (targetHost, targetPort) ->
         AlertDialog(
