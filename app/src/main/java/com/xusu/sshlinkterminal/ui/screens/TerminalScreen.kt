@@ -26,6 +26,7 @@ import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.interaction.DragInteraction
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -95,6 +96,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.State
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateListOf
@@ -166,6 +168,10 @@ import com.xusu.sshlinkterminal.terminal.AnsiEmulator
 import com.xusu.sshlinkterminal.terminal.LinkDetector
 import com.xusu.sshlinkterminal.terminal.NerdFontPacks
 import com.xusu.sshlinkterminal.terminal.TerminalRenderLine
+import com.xusu.sshlinkterminal.terminal.TerminalCursor
+import com.xusu.sshlinkterminal.ui.terminal.cursorTextPosition
+import com.xusu.sshlinkterminal.ui.terminal.drawTerminalCursor
+import com.xusu.sshlinkterminal.ui.terminal.rememberTerminalCursorVisible
 import com.xusu.sshlinkterminal.ui.components.ExternalButtonDeck
 import com.xusu.sshlinkterminal.ui.glass.GlassSideMenuWidth
 import com.xusu.sshlinkterminal.ui.glass.bouncySpringSpec
@@ -338,6 +344,8 @@ fun TerminalScreen(
     val lines = currentSnapshot?.terminalLines.orEmpty()
     val revision = currentSnapshot?.terminalRevision ?: 0L
     val authLink = currentSnapshot?.detectedAuthLink
+    val terminalCursor = if (currentSnapshot?.state == SessionState.CONNECTED) currentSnapshot.cursor else null
+    val cursorVisible = rememberTerminalCursorVisible(activeActionKey, terminalCursor)
     val metrics = remember(
         context,
         uiPreferences.terminalFontSizeSp,
@@ -353,27 +361,29 @@ fun TerminalScreen(
 
     var hostMenuExpanded by remember { mutableStateOf(false) }
 
-    var followBottom by remember(activeActionKey) { mutableStateOf(true) }
-    LaunchedEffect(listState, activeActionKey) {
+    val viewportState = remember(activeActionKey) {
+        TerminalViewportState(
+            initialPtyCols = currentSnapshot?.ptyCols ?: 80,
+            initialPtyRows = currentSnapshot?.ptyRows ?: 28
+        )
+    }
+    val followBottom = viewportState.followBottom
+    LaunchedEffect(listState, viewportState) {
+        listState.interactionSource.interactions.collect { interaction ->
+            if (interaction is DragInteraction.Start) viewportState.onUserDragStarted()
+        }
+    }
+    LaunchedEffect(listState, viewportState) {
         snapshotFlow {
-            val info = listState.layoutInfo
-            val total = info.totalItemsCount
-            val lastVisible = info.visibleItemsInfo.lastOrNull()
-            val atBottom = total == 0 || (lastVisible != null && lastVisible.index >= total - 1 &&
-                lastVisible.offset + lastVisible.size <= info.viewportEndOffset + 12)
-            Pair(listState.isScrollInProgress, atBottom)
+            Pair(listState.isScrollInProgress, !listState.canScrollForward)
         }.collect { (scrolling, atBottom) ->
-            if (atBottom) {
-                followBottom = true
-            } else if (scrolling) {
-                followBottom = false
-            }
+            viewportState.onListLayoutChanged(atBottom, scrolling)
         }
     }
 
-    LaunchedEffect(authLink?.url) {
+    LaunchedEffect(viewportState, authLink?.url) {
         if (authLink != null) {
-            followBottom = true
+            viewportState.followOutput()
         }
     }
 
@@ -400,16 +410,6 @@ fun TerminalScreen(
         }
         prevSnapshotHead = curHead
         prevLineCount = lines.size
-    }
-
-    LaunchedEffect(activeActionKey, revision, lines.size) {
-        if (lines.isNotEmpty() && followBottom) {
-            val totalItems = listState.layoutInfo.totalItemsCount
-            val visibleItems = listState.layoutInfo.visibleItemsInfo.size
-            if (totalItems > visibleItems || visibleItems == 0) {
-                listState.scrollToItem(lines.lastIndex, 4_096)
-            }
-        }
     }
 
     Box(modifier = modifier.fillMaxSize()) {
@@ -850,36 +850,20 @@ fun TerminalScreen(
                 val isImeVisible = WindowInsets.ime.getBottom(density) > 0
                 val hasOverlayBar = authLink != null || showQuickBar
 
-                var lastSentCols by remember(currentSessionKey) {
-                    mutableIntStateOf(currentSnapshot?.takeIf { it.hasCustomPtySize }?.ptyCols ?: -1)
-                }
-                var lastSentRows by remember(currentSessionKey) {
-                    mutableIntStateOf(currentSnapshot?.takeIf { it.hasCustomPtySize }?.ptyRows ?: -1)
-                }
-
                 // Keep remote PTY rows stable while IME or OAuth banner opens/closes so CLIs (like agy) do not SIGWINCH-refresh.
-                LaunchedEffect(currentSessionKey, cols, rawRows, isImeVisible, hasOverlayBar) {
+                LaunchedEffect(currentSessionKey, viewportState, cols, rawRows, isImeVisible, hasOverlayBar) {
                     val targetSessionId = currentSessionKey ?: return@LaunchedEffect
                     delay(180L)
-                    val targetRows = when {
-                        lastSentRows <= 0 -> rawRows
-                        !isImeVisible && !hasOverlayBar -> rawRows
-                        else -> lastSentRows
-                    }
-                    if (cols != lastSentCols || targetRows != lastSentRows) {
-                        lastSentCols = cols
-                        lastSentRows = targetRows
-                        onResizePty(targetSessionId, cols, targetRows)
-                    }
+                    val nextSize = viewportState.updatePtySize(cols, rawRows, isImeVisible || hasOverlayBar)
+                        ?: return@LaunchedEffect
+                    onResizePty(targetSessionId, nextSize.cols, nextSize.rows)
                 }
 
-                // Only adjust scroll when an OAuth banner, quick bar, or IME actually occludes the viewport.
-                LaunchedEffect(heightPx.toInt(), authLink != null, showQuickBar, isImeVisible) {
-                    if ((authLink != null || showQuickBar || isImeVisible) && lines.isNotEmpty() && followBottom) {
-                        val contentPx = lines.size * metrics.lineHeightPx + verticalPadPx
-                        if (contentPx > heightPx) {
-                            listState.scrollToItem(lines.lastIndex, 4_096)
-                        }
+                // A single owner anchors the latest row on the next measure, including every IME animation frame.
+                // Redrawing existing rows does not need another scroll, and user history browsing remains untouched.
+                LaunchedEffect(listState, viewportState, lines.size, heightPx.roundToInt(), metrics, followBottom) {
+                    if (lines.isNotEmpty() && viewportState.followBottom) {
+                        listState.requestScrollToItem(lines.lastIndex)
                     }
                 }
 
@@ -1188,6 +1172,8 @@ fun TerminalScreen(
                                         lineIdx = lineIdx,
                                         line = line,
                                         metrics = metrics,
+                                        cursor = terminalCursor?.takeIf { it.lineIndex == lineIdx },
+                                        cursorVisible = cursorVisible,
                                         selection = selection,
                                         selectionColor = selectionHighlightColor,
                                         handleColor = accentColor,
@@ -1397,8 +1383,7 @@ fun TerminalScreen(
                 if (!followBottom && lines.isNotEmpty()) {
                     SmallFloatingActionButton(
                         onClick = {
-                            followBottom = true
-                            scope.launch { listState.animateScrollToItem(lines.lastIndex) }
+                            viewportState.followOutput()
                         },
                         containerColor = accentColor,
                         contentColor = contrastOnColor(accentColor),
@@ -2657,6 +2642,8 @@ private fun TerminalCanvasRow(
     lineIdx: Int,
     line: TerminalRenderLine,
     metrics: TerminalMetrics,
+    cursor: TerminalCursor?,
+    cursorVisible: State<Boolean>,
     selection: TerminalSelection?,
     selectionColor: Color,
     handleColor: Color,
@@ -2669,6 +2656,16 @@ private fun TerminalCanvasRow(
     val rowHeightDp = with(density) { metrics.lineHeightPx.toDp() }
     val charBounds = remember(line, metrics) {
         measureLineCharBoundsPx(line, metrics)
+    }
+    val cursorX = remember(cursor, line, metrics, charBounds) {
+        if (cursor == null) {
+            0f
+        } else if (metrics.useMonospace) {
+            cursor.column * metrics.cellWidthPx
+        } else {
+            val position = cursorTextPosition(line.plainText, cursor.column)
+            charBounds[position.charIndex] + position.extraColumns * metrics.cellWidthPx
+        }
     }
     val linkRegions = remember(line, metrics) {
         buildList {
@@ -2776,11 +2773,10 @@ private fun TerminalCanvasRow(
                 )
             }
         }
-        if (line.spans.isEmpty()) {
-            drawRowSelectionOverlay()
-            return@Canvas
+        if (line.spans.isNotEmpty()) drawTerminalRenderLine(line, metrics)
+        if (cursor != null && cursor.visible && cursorVisible.value) {
+            drawTerminalCursor(cursor, cursorX, metrics.cellWidthPx)
         }
-        drawTerminalRenderLine(line, metrics)
         drawRowSelectionOverlay()
     }
 }

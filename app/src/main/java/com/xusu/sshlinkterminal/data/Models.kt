@@ -48,7 +48,8 @@ data class HostProfile(
     val autoReconnect: Boolean = true,
     val pinInDaemon: Boolean = true,
     val tag: String = "LAN",
-    val localForwardSpec: String = ""
+    val localForwardSpec: String = "",
+    val chartColorArgb: Int? = null
 )
 
 data class SshKeyRecord(
@@ -119,7 +120,8 @@ data class ColorBag(
 data class RttSample(
     val timestampSec: Long,
     val rttMs: Long,
-    val activeSessions: Int
+    val activeSessions: Int,
+    val sessionId: String = ""
 )
 
 enum class ChartWindowRule {

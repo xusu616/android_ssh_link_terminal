@@ -20,6 +20,7 @@ import com.xusu.sshlinkterminal.service.TerminalForegroundService
 import com.xusu.sshlinkterminal.terminal.AnsiEmulator
 import com.xusu.sshlinkterminal.terminal.LinkDetector
 import com.xusu.sshlinkterminal.terminal.TerminalRenderLine
+import com.xusu.sshlinkterminal.terminal.TerminalCursor
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -67,7 +68,8 @@ data class SessionUiSnapshot(
     val windowTitle: String = "",
     val ptyCols: Int = 80,
     val ptyRows: Int = 28,
-    val hasCustomPtySize: Boolean = false
+    val hasCustomPtySize: Boolean = false,
+    val cursor: TerminalCursor? = null
 )
 
 class SshSessionController(
@@ -212,6 +214,7 @@ class SshSessionController(
             it.copy(
                 state = SessionState.DISCONNECTED,
                 statusDetail = "已断开",
+                lastRttMs = null,
                 connectedSinceMillis = null,
                 pendingInteractivePrompt = null
             )
@@ -335,6 +338,7 @@ class SshSessionController(
             _snapshot.update {
                 it.copy(
                     state = if (attempt == 0) SessionState.CONNECTING else SessionState.RECONNECTING,
+                    lastRttMs = null,
                     statusDetail = if (attempt == 0) "正在连接 ${currentHost.host}:${currentHost.port}..." else "第 $attempt 次重连中...",
                     reconnectAttempts = attempt
                 )
@@ -368,6 +372,7 @@ class SshSessionController(
             } finally {
                 if (connectionGen.get() == gen) {
                     keepAliveJob?.cancel()
+                    _snapshot.update { it.copy(lastRttMs = null) }
                 }
             }
 
@@ -414,6 +419,7 @@ class SshSessionController(
         }
         emulator.exitAltScreenIfActive()
         emulator.resetParserState()
+        emulator.resetCursorAppearance()
         val jsch = JSch()
         configureIdentities(jsch, host)
         val attemptJob = currentCoroutineContext()[Job]!!
@@ -531,14 +537,16 @@ class SshSessionController(
                             if (rtt != null) break
                             delay(2L)
                         }
+                        if (!isAttemptActive(gen, currentCoroutineContext().isActive) || !session.isConnected) break
                         if (rtt != null) {
                             _snapshot.update {
-                                it.copy(
-                                    lastRttMs = rtt,
-                                    statusDetail = "$onlineLabel · ${rtt}ms"
-                                )
+                                if (isAttemptActive(gen, isActive) && it.state == SessionState.CONNECTED) {
+                                    it.copy(lastRttMs = rtt, statusDetail = "$onlineLabel · ${rtt}ms")
+                                } else {
+                                    it
+                                }
                             }
-                            repository.appendRttSample(rttMs = rtt, activeSessions = 1)
+                            repository.appendRttSample(rttMs = rtt, sessionId = sessionId)
                         } else if (isActive) {
                             repository.appendLog("WARN", "KeepAlive", "$label: 心跳 ${RTT_REPLY_TIMEOUT_NANOS / 1_000_000_000L}s 内未收到服务器回应")
                         }
@@ -736,6 +744,7 @@ class SshSessionController(
             _snapshot.update {
                 it.copy(
                     terminalLines = snap.lines,
+                    cursor = snap.cursor,
                     terminalRevision = it.terminalRevision + 1L,
                     windowTitle = snap.windowTitle,
                     ptyCols = lastCols,
