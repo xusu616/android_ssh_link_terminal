@@ -26,6 +26,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Description
 import androidx.compose.material.icons.rounded.Key
+import androidx.compose.material.icons.rounded.Palette
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.Shield
 import androidx.compose.material.icons.rounded.Terminal
@@ -71,6 +72,7 @@ import com.xusu.sshlinkterminal.ui.screens.DashboardScreen
 import com.xusu.sshlinkterminal.ui.screens.KeyVaultScreen
 import com.xusu.sshlinkterminal.ui.screens.LogsAndAboutScreen
 import com.xusu.sshlinkterminal.ui.screens.MacroEditorScreen
+import com.xusu.sshlinkterminal.ui.screens.SettingsScreen
 import com.xusu.sshlinkterminal.ui.screens.TerminalScreen
 import com.xusu.sshlinkterminal.ui.theme.LinkTerminalTheme
 import com.xusu.sshlinkterminal.ui.theme.LoadedHeroWallpaper
@@ -90,6 +92,7 @@ private object Routes {
     const val TERMINAL = "terminal"
     const val KEYS = "keys"
     const val MACROS = "macros"
+    const val UI_SETTINGS = "ui_settings"
     const val SETTINGS = "settings"
     const val LOGS = "logs"
 }
@@ -320,7 +323,8 @@ class MainActivity : ComponentActivity() {
                                     SideMenuItem(Routes.TERMINAL, "假终端工作台", "外置快捷键与 OAuth 桥接", Icons.Rounded.Terminal),
                                     SideMenuItem(Routes.KEYS, "SSH 密钥库", "生成 Ed25519 与公钥部署", Icons.Rounded.Key),
                                     SideMenuItem(Routes.MACROS, "外置按钮定制", "管理命令行与彩色宏胶囊", Icons.Rounded.Tune),
-                                    SideMenuItem(Routes.SETTINGS, "设置", "界面外观、终端字体与守护策略", Icons.Rounded.Settings),
+                                    SideMenuItem(Routes.UI_SETTINGS, "UI 设置", "界面外观、动效与终端字体", Icons.Rounded.Palette),
+                                    SideMenuItem(Routes.SETTINGS, "设置", "终端输入、授权跳转与守护策略", Icons.Rounded.Settings),
                                     SideMenuItem(Routes.LOGS, "守护日志与更新", "诊断记录与 GitLab 版本检查", Icons.Rounded.Description)
                                 )
                             }
@@ -432,9 +436,8 @@ class MainActivity : ComponentActivity() {
                                             onDeleteMacro = app.repository::deleteMacro,
                                             onMoveMacro = app.repository::moveMacro
                                         )
-                                        Routes.SETTINGS -> AppearanceSettingsScreen(
+                                        Routes.UI_SETTINGS -> AppearanceSettingsScreen(
                                             prefs = uiPrefs,
-                                            guardStatus = guardStatus,
                                             onBack = onBackDetail,
                                             onUpdatePrefs = app.repository::updateUiPreferences,
                                             onPickWallpaper = { wallpaperPicker.launch(arrayOf("image/*")) },
@@ -442,7 +445,13 @@ class MainActivity : ComponentActivity() {
                                                 app.repository.updateUiPreferences { it.copy(wallpaperUri = null) }
                                             },
                                             onPickTerminalFont = launchFontPicker,
-                                            onPickTerminalFontChooser = launchFontChooser,
+                                            onPickTerminalFontChooser = launchFontChooser
+                                        )
+                                        Routes.SETTINGS -> SettingsScreen(
+                                            prefs = uiPrefs,
+                                            guardStatus = guardStatus,
+                                            onBack = onBackDetail,
+                                            onUpdatePrefs = app.repository::updateUiPreferences,
                                             onRequestShizuku = ::requestShizukuWithFeedback,
                                             onApplyShizukuHarden = ::applyShizukuHardeningWithFeedback
                                         )
@@ -562,10 +571,9 @@ class MainActivity : ComponentActivity() {
                             )
                         }
 
-                        composable(Routes.SETTINGS) {
+                        composable(Routes.UI_SETTINGS) {
                             AppearanceSettingsScreen(
                                 prefs = uiPrefs,
-                                guardStatus = guardStatus,
                                 onBack = { navController.popBackStack() },
                                 onUpdatePrefs = app.repository::updateUiPreferences,
                                 onPickWallpaper = { wallpaperPicker.launch(arrayOf("image/*")) },
@@ -573,7 +581,16 @@ class MainActivity : ComponentActivity() {
                                     app.repository.updateUiPreferences { it.copy(wallpaperUri = null) }
                                 },
                                 onPickTerminalFont = launchFontPicker,
-                                            onPickTerminalFontChooser = launchFontChooser,
+                                onPickTerminalFontChooser = launchFontChooser
+                            )
+                        }
+
+                        composable(Routes.SETTINGS) {
+                            SettingsScreen(
+                                prefs = uiPrefs,
+                                guardStatus = guardStatus,
+                                onBack = { navController.popBackStack() },
+                                onUpdatePrefs = app.repository::updateUiPreferences,
                                 onRequestShizuku = ::requestShizukuWithFeedback,
                                 onApplyShizukuHarden = ::applyShizukuHardeningWithFeedback
                             )

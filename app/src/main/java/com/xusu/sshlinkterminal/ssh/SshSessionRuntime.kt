@@ -6,7 +6,6 @@ import com.jcraft.jsch.ChannelShell
 import com.jcraft.jsch.JSch
 import com.jcraft.jsch.JSchException
 import com.jcraft.jsch.Session
-import com.jcraft.jsch.UIKeyboardInteractive
 import com.jcraft.jsch.UserInfo
 import com.xusu.sshlinkterminal.LinkTerminalApp
 import com.xusu.sshlinkterminal.crypto.SshKeyManager
@@ -77,7 +76,8 @@ class SshSessionController(
     private val onAutoOpenAuthUrl: (String) -> Unit,
     initialHost: HostProfile,
     val sessionId: String = initialHost.id,
-    val sessionIndex: Int = 1
+    val sessionIndex: Int = 1,
+    private val shellOnly: Boolean = false
 ) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     @OptIn(ExperimentalCoroutinesApi::class)
@@ -347,7 +347,7 @@ class SshSessionController(
                 establishAndStreamSession(currentHost, gen)
                 if (isAttemptActive(gen, currentCoroutineContext().isActive)) {
                     emulator.exitAltScreenIfActive()
-                    unexpectedFailureMessage = if (currentHost.localForwardSpec.isBlank()) {
+                    unexpectedFailureMessage = if (shellOnly || currentHost.localForwardSpec.isBlank()) {
                         "远端会话已关闭 (EOF)"
                     } else {
                         "SSH 隧道已断开"
@@ -409,7 +409,7 @@ class SshSessionController(
     }
 
     private suspend fun establishAndStreamSession(host: HostProfile, gen: Long) = withContext(Dispatchers.IO) {
-        val localForward = host.localForwardSpec.takeIf { it.isNotBlank() }?.let {
+        val localForward = host.localForwardSpec.takeIf { !shellOnly && it.isNotBlank() }?.let {
             LocalPortForward.parse(it) ?: throw LocalForwardSetupException("本地端口转发格式无效，请编辑主机配置")
         }
         emulator.exitAltScreenIfActive()
@@ -453,9 +453,7 @@ class SshSessionController(
             session.setConfig("TCPKeepAlive", "yes")
 
             val savedPassword = VaultCrypto.decrypt(host.encryptedPassword)
-            if (savedPassword.isNotEmpty() && host.authType != AuthType.PUBLIC_KEY) {
-                session.setPassword(savedPassword.toByteArray(StandardCharsets.UTF_8))
-            }
+            // Keep credentials in UserInfo so JSch cannot bypass prompt state with Session.password.
             val aliveSec = host.keepAliveIntervalSec.coerceIn(15, 300)
             // Use a tolerant ServerAlive budget (~15 min) without overriding SO_TIMEOUT below ServerAliveInterval,
             // so brief screen-off / OEM freezer pauses do not tear down an otherwise healthy TCP session.
@@ -628,103 +626,27 @@ class SshSessionController(
         )
     }
 
-    private fun createSshUserInfo(host: HostProfile, savedPassword: String, gen: Long, attemptJob: Job): UserInfo {
-        var usedSavedPassword = false
-        return object : UserInfo, UIKeyboardInteractive {
-            override fun getPassphrase(): String = VaultCrypto.decrypt(host.encryptedPassphrase)
-            override fun getPassword(): String = savedPassword
-
-            override fun promptPassword(message: String?): Boolean {
-                if (savedPassword.isNotEmpty() && !usedSavedPassword) {
-                    usedSavedPassword = true
-                    return true
-                }
-                val answer = awaitUserAnswers(
-                    title = "需要密码 (${host.host})",
-                    instruction = message ?: "请输入 SSH 登录密码",
-                    prompts = listOf("Password:"),
-                    echo = listOf(false),
-                    gen = gen,
-                    attemptJob = attemptJob
-                ) ?: return false
-                jschSession?.setPassword(answer.firstOrNull().orEmpty().toByteArray(StandardCharsets.UTF_8))
-                return true
-            }
-
-            override fun promptPassphrase(message: String?): Boolean {
-                val savedPassphrase = VaultCrypto.decrypt(host.encryptedPassphrase)
-                if (savedPassphrase.isNotEmpty()) return true
-                val answer = awaitUserAnswers(
-                    title = "私钥口令 (${host.host})",
-                    instruction = message ?: "请输入私钥 Passphrase",
-                    prompts = listOf("Passphrase:"),
-                    echo = listOf(false),
-                    gen = gen,
-                    attemptJob = attemptJob
-                ) ?: return false
-                return answer.isNotEmpty()
-            }
-
-            override fun promptYesNo(message: String?): Boolean {
-                return awaitUserAnswers(
-                    title = "SSH 连接确认 (${host.host})",
-                    instruction = message.orEmpty(),
-                    prompts = emptyList(),
-                    echo = emptyList(),
+    private fun createSshUserInfo(host: HostProfile, savedPassword: String, gen: Long, attemptJob: Job): UserInfo =
+        SshUserInfo(
+            host = host.host,
+            savedPassword = savedPassword,
+            savedPassphrase = VaultCrypto.decrypt(host.encryptedPassphrase),
+            requestAnswers = { request ->
+                awaitUserAnswers(
+                    title = request.title,
+                    instruction = request.instruction,
+                    prompts = request.prompts,
+                    echo = request.echo,
                     gen = gen,
                     attemptJob = attemptJob,
-                    confirmButtonText = "确认"
-                ) != null
-            }
-
-            override fun showMessage(message: String?) {
-                if (message.isNullOrBlank()) return
+                    confirmButtonText = request.confirmButtonText
+                )
+            },
+            onMessage = { message ->
                 appendSystemLine("\r\n$message\r\n")
                 scanTextForAuthUrls(message, isAuthHandshake = true)
             }
-
-            override fun promptKeyboardInteractive(
-                destination: String?,
-                name: String?,
-                instruction: String?,
-                prompt: Array<out String>?,
-                echo: BooleanArray?
-            ): Array<String>? {
-                val promptsList = prompt?.toList().orEmpty()
-                val echoList = echo?.toList() ?: List(promptsList.size) { true }
-                val combinedText = buildString {
-                    if (!name.isNullOrBlank()) appendLine(name)
-                    if (!instruction.isNullOrBlank()) appendLine(instruction)
-                    promptsList.forEach { appendLine(it) }
-                }
-                if (combinedText.isNotBlank()) {
-                    appendSystemLine("\r\n$combinedText")
-                    scanTextForAuthUrls(combinedText, isAuthHandshake = true)
-                }
-
-                // Tailscale check mode often sends banner/URL with 0 prompts or expects empty response while polling
-                if (promptsList.isEmpty()) {
-                    return emptyArray()
-                }
-                if (promptsList.size == 1 && promptsList[0].contains("password", ignoreCase = true) &&
-                    savedPassword.isNotEmpty() && !usedSavedPassword
-                ) {
-                    usedSavedPassword = true
-                    return arrayOf(savedPassword)
-                }
-
-                val answers = awaitUserAnswers(
-                    title = name?.ifBlank { null } ?: "交互式认证 (${host.host})",
-                    instruction = instruction.orEmpty(),
-                    prompts = promptsList,
-                    echo = echoList,
-                    gen = gen,
-                    attemptJob = attemptJob
-                )
-                return answers?.toTypedArray()
-            }
-        }
-    }
+        )
 
     private fun awaitUserAnswers(
         title: String,
@@ -895,7 +817,8 @@ class SshSessionManager(
     private fun registerControllerLocked(
         sessionId: String,
         sessionIndex: Int,
-        host: HostProfile
+        host: HostProfile,
+        shellOnly: Boolean = false
     ): SshSessionController {
         controllers[sessionId]?.let { return it }
         val created = SshSessionController(
@@ -904,7 +827,8 @@ class SshSessionManager(
             onAutoOpenAuthUrl = autoOpenCallback,
             initialHost = host,
             sessionId = sessionId,
-            sessionIndex = sessionIndex
+            sessionIndex = sessionIndex,
+            shellOnly = shellOnly
         )
         controllers[sessionId] = created
         _snapshots.update { it + (sessionId to created.snapshot.value) }
@@ -948,7 +872,9 @@ class SshSessionManager(
             registerControllerLocked(
                 sessionId = newSessionId,
                 sessionIndex = nextIndex,
-                host = host
+                host = host,
+                // New Session opens a terminal; only the host's main connection owns its tunnel.
+                shellOnly = true
             ).also {
                 _activeHostId.value = host.id
                 _activeSessionId.value = it.sessionId

@@ -10,7 +10,8 @@ data class TerminalStyle(
     val bgRgb: Int? = null,
     val bold: Boolean = false,
     val underline: Boolean = false,
-    val inverse: Boolean = false
+    val inverse: Boolean = false,
+    val dim: Boolean = false
 )
 
 data class TerminalSpan(
@@ -777,9 +778,10 @@ class AnsiEmulator(
             when (val code = codes[i]) {
                 0 -> currentStyle = TerminalStyle()
                 1 -> currentStyle = currentStyle.copy(bold = true)
+                2 -> currentStyle = currentStyle.copy(dim = true)
                 4 -> currentStyle = currentStyle.copy(underline = true)
                 7 -> currentStyle = currentStyle.copy(inverse = true)
-                22 -> currentStyle = currentStyle.copy(bold = false)
+                22 -> currentStyle = currentStyle.copy(bold = false, dim = false)
                 24 -> currentStyle = currentStyle.copy(underline = false)
                 27 -> currentStyle = currentStyle.copy(inverse = false)
                 in 30..37 -> currentStyle = currentStyle.copy(fgRgb = ANSI_16_COLORS[code - 30])

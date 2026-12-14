@@ -876,7 +876,7 @@ fun HostEditorDialog(
                     placeholder = { Text("18765:127.0.0.1:8765") },
                     supportingText = {
                         Text(if (invalidForward) "格式为手机端口:目标地址:目标端口，手机端口须为 1024–65535"
-                        else "填写后仅转发端口，重新连接后生效")
+                        else "主会话仅转发端口，New Session 打开终端；重新连接后生效")
                     },
                     isError = invalidForward,
                     singleLine = true,
