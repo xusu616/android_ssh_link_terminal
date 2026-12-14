@@ -40,7 +40,9 @@ class LatencyChartDataTest {
         assertEquals(1, online.measuredSeries.single().samples.size)
         assertEquals(listOf(LatencyChartPoint(995L, 12.0), LatencyChartPoint(1000L, 12.0)), online.measuredSeries.single().points)
         val offline = buildLatencyChartData(samples, listOf(session("a", SessionState.DISCONNECTED)), ChartWindowRule.MINUTE, 1000L)
-        assertTrue(offline.sessions.single().points.isEmpty())
+        assertEquals(samples, offline.measuredSeries.single().samples)
+        assertEquals(listOf(LatencyChartPoint(995L, 12.0)), offline.measuredSeries.single().points)
+        assertFalse(offline.measuredSeries.single().live)
         assertTrue(offline.showOfflineBaseline)
     }
 
@@ -61,10 +63,11 @@ class LatencyChartDataTest {
     }
 
     @Test
-    fun `disconnect immediately removes the measured line and requests a gray offline baseline`() {
+    fun `disconnect retains the measured history and requests a gray offline baseline`() {
         val samples = listOf(RttSample(995L, 20L, 1, "a"))
         val data = buildLatencyChartData(samples, listOf(session("a", SessionState.DISCONNECTED)), ChartWindowRule.MINUTE, 1000L)
-        assertTrue(data.measuredSeries.isEmpty())
+        assertEquals(samples, data.measuredSeries.single().samples)
+        assertEquals(listOf(LatencyChartPoint(995L, 20.0)), data.measuredSeries.single().points)
         assertTrue(data.showOfflineBaseline)
         assertEquals(20L, samples.single().rttMs)
     }
@@ -74,7 +77,8 @@ class LatencyChartDataTest {
         val sessions = listOf(session("a"), session("b", SessionState.RECONNECTING), session("c"))
         val samples = listOf("a", "b", "c").map { RttSample(995L, 20L, 1, it) }
         val data = buildLatencyChartData(samples, sessions, ChartWindowRule.MINUTE, 1000L)
-        assertEquals(listOf("a", "c"), data.measuredSeries.map { it.sessionId })
+        assertEquals(listOf("a", "b", "c"), data.measuredSeries.map { it.sessionId })
+        assertEquals(listOf(LatencyChartPoint(995L, 20.0)), data.measuredSeries.single { it.sessionId == "b" }.points)
         assertTrue(data.showOfflineBaseline)
     }
 
@@ -83,10 +87,49 @@ class LatencyChartDataTest {
         val oldSamples = listOf(RttSample(970L, 20L, 1, "a"), RttSample(985L, 35L, 1, "a"))
         val reconnected = session("a", connectedAt = 990L)
         val waiting = buildLatencyChartData(oldSamples, listOf(reconnected), ChartWindowRule.MINUTE, 1000L)
-        assertTrue(waiting.measuredSeries.isEmpty())
+        assertEquals(oldSamples, waiting.measuredSeries.single().samples)
+        assertEquals(985L, waiting.measuredSeries.single().points.last().timestampSec)
+        assertFalse(waiting.measuredSeries.single().live)
         assertTrue(waiting.sessions.single().connected)
         val measured = buildLatencyChartData(oldSamples + RttSample(995L, 18L, 1, "a"), listOf(reconnected), ChartWindowRule.MINUTE, 1000L)
-        assertEquals(listOf(18L), measured.measuredSeries.single().samples.map { it.rttMs })
+        assertEquals(2, measured.measuredSeries.size)
+        assertEquals(oldSamples, measured.measuredSeries.single { !it.live }.samples)
+        val current = measured.measuredSeries.single { it.live }
+        assertEquals(listOf(18L), current.samples.map { it.rttMs })
+        assertEquals(995L, current.points.first().timestampSec)
+    }
+
+    @Test
+    fun `all disconnected sessions keep the measured time window instead of drifting off screen`() {
+        val samples = listOf(RttSample(970L, 12L, 1, "a"), RttSample(995L, 18L, 1, "a"))
+        val offlineSessions = listOf(session("a", SessionState.DISCONNECTED))
+        val first = buildLatencyChartData(samples, offlineSessions, ChartWindowRule.MINUTE, 1000L)
+        val later = buildLatencyChartData(samples, offlineSessions, ChartWindowRule.MINUTE, 10_000L)
+        assertEquals(first, later)
+        assertEquals(995L, later.endSec)
+        assertEquals(samples, later.measuredSeries.single().samples)
+    }
+
+    @Test
+    fun `recorded connection batches stay separate after disconnect and a later reconnect`() {
+        val old = listOf(RttSample(970L, 12L, 1, "a", 900_000L), RttSample(980L, 16L, 1, "a", 900_000L))
+        val current = listOf(RttSample(995L, 25L, 1, "a", 990_000L))
+        val online = buildLatencyChartData(old + current, listOf(session("a", connectedAt = 990L)), ChartWindowRule.MINUTE, 1000L)
+        assertEquals(2, online.measuredSeries.size)
+        assertEquals(listOf(970L, 980L), online.measuredSeries.single { !it.live }.points.map { it.timestampSec })
+        assertEquals(listOf(995L, 1000L), online.measuredSeries.single { it.live }.points.map { it.timestampSec })
+        val offline = buildLatencyChartData(old + current, listOf(session("a", SessionState.DISCONNECTED)), ChartWindowRule.MINUTE, 1010L)
+        assertEquals(2, offline.measuredSeries.size)
+        assertEquals(3, offline.measuredSeries.sumOf { it.samples.size })
+        assertTrue(offline.measuredSeries.none { it.live })
+    }
+
+    @Test
+    fun `left boundary interpolation never bridges an old and a new connection batch`() {
+        val samples = listOf(RttSample(970L, 10L, 1, "a", 900_000L), RttSample(1000L, 50L, 1, "a", 990_000L))
+        val data = buildLatencyChartData(samples, listOf(session("a", connectedAt = 990L)), ChartWindowRule.MINUTE, 1050L)
+        val latest = data.measuredSeries.single()
+        assertEquals(listOf(LatencyChartPoint(1000L, 50.0), LatencyChartPoint(1050L, 50.0)), latest.points)
     }
 
     @Test
