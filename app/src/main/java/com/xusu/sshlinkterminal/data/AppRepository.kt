@@ -105,9 +105,15 @@ class AppRepository(context: Context) {
         saveUiPreferences(next)
     }
 
-    fun appendRttSample(rttMs: Long, sessionId: String) = synchronized(rttLock) {
+    fun appendRttSample(rttMs: Long, sessionId: String, connectionStartedAtMillis: Long? = null) = synchronized(rttLock) {
         val nowSec = System.currentTimeMillis() / 1000L
-        val sample = RttSample(nowSec, rttMs, activeSessions = 1, sessionId = sessionId)
+        val sample = RttSample(
+            timestampSec = nowSec,
+            rttMs = rttMs,
+            activeSessions = 1,
+            sessionId = sessionId,
+            connectionStartedAtMillis = connectionStartedAtMillis
+        )
         val updated = mergeRttSample(_rttSamples.value, sample)
         _rttSamples.value = updated
         // Serialize persistence along with the update: concurrent sessions must not save an older snapshot last.
@@ -455,6 +461,7 @@ class AppRepository(context: Context) {
                         put("r", item.rttMs)
                         put("a", item.activeSessions)
                         put("s", item.sessionId)
+                        put("c", item.connectionStartedAtMillis ?: JSONObject.NULL)
                     }
                 )
             }
@@ -475,7 +482,8 @@ class AppRepository(context: Context) {
                                 timestampSec = ts,
                                 rttMs = obj.optLong("r", 0L).coerceAtLeast(0L),
                                 activeSessions = obj.optInt("a", 0).coerceAtLeast(0),
-                                sessionId = obj.optString("s", "")
+                                sessionId = obj.optString("s", ""),
+                                connectionStartedAtMillis = obj.optLong("c", 0L).takeIf { it > 0L }
                             )
                         )
                     }
@@ -484,7 +492,10 @@ class AppRepository(context: Context) {
         }
 
         internal fun mergeRttSample(current: List<RttSample>, sample: RttSample): List<RttSample> =
-            (current.filterNot { it.sessionId == sample.sessionId && it.timestampSec == sample.timestampSec } + sample)
+            (current.filterNot {
+                it.sessionId == sample.sessionId && it.timestampSec == sample.timestampSec &&
+                    it.connectionStartedAtMillis == sample.connectionStartedAtMillis
+            } + sample)
                 .takeLast(MAX_RTT_SAMPLES)
     }
 }

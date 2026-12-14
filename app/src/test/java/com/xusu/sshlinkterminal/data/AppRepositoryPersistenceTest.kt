@@ -6,6 +6,21 @@ import org.junit.Test
 class AppRepositoryPersistenceTest {
 
     @Test
+    fun `connection batch identity survives saving and loading history`() {
+        val samples = listOf(RttSample(1000L, 12L, 1, "a", 900_000L), RttSample(1030L, 25L, 1, "a", 1020_000L))
+        assertEquals(samples, AppRepository.decodeRttSamplesJson(AppRepository.encodeRttSamplesJson(samples)))
+    }
+
+    @Test
+    fun `reconnect samples in the same second do not overwrite the previous connection batch`() {
+        val old = RttSample(1000L, 12L, 1, "a", 900_000L)
+        val latest = RttSample(1000L, 25L, 1, "a", 999_000L)
+        val samples = AppRepository.mergeRttSample(listOf(old), latest)
+        assertEquals(listOf(old, latest), samples)
+        assertEquals(listOf(old, latest.copy(rttMs = 30L)), AppRepository.mergeRttSample(samples, latest.copy(rttMs = 30L)))
+    }
+
+    @Test
     fun `same second samples from three sessions remain independent and replace only their own value`() {
         val first = RttSample(1000L, 12L, 1, "session-a")
         val second = RttSample(1000L, 25L, 1, "session-b")

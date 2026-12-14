@@ -16,7 +16,9 @@ internal data class SessionLatencySeries(
     val label: String,
     val state: SessionState,
     val samples: List<RttSample>,
-    val points: List<LatencyChartPoint>
+    val points: List<LatencyChartPoint>,
+    val connectionStartedAtMillis: Long? = null,
+    val live: Boolean = false
 ) {
     val connected: Boolean get() = state == SessionState.CONNECTED
 }
@@ -44,41 +46,54 @@ internal fun buildLatencyChartData(
         ChartWindowRule.HOUR -> 3_600L
         ChartWindowRule.DAY -> 86_400L
     }
-    val startSec = nowSec - horizonSec
-    val samplesBySession = samples.groupBy { it.sessionId }
-    val series = sessions.map { session ->
-        val connected = session.state == SessionState.CONNECTED
-        // A reconnect starts a new measured interval; never connect a line across an offline period.
-        val connectionStart = session.connectedSinceMillis?.div(1000L)
-        val connectionSamples = if (connected && connectionStart != null) {
-            samplesBySession[session.sessionId].orEmpty()
-                .filter { it.timestampSec in connectionStart..nowSec }
-                .sortedBy { it.timestampSec }
-        } else {
-            emptyList()
-        }
-        val sessionSamples = connectionSamples.filter { it.timestampSec >= startSec }
-        val points = buildList {
-            val first = sessionSamples.firstOrNull()
-            val previous = connectionSamples.lastOrNull { it.timestampSec < startSec }
-            if (first != null && previous != null && first.timestampSec > startSec) {
-                val fraction = (startSec - previous.timestampSec).toDouble() / (first.timestampSec - previous.timestampSec)
-                val boundaryRtt = previous.rttMs + (first.rttMs - previous.rttMs) * fraction
-                add(LatencyChartPoint(startSec, boundaryRtt))
-            }
-            sessionSamples.forEach { add(LatencyChartPoint(it.timestampSec, it.rttMs.toDouble())) }
-            val latest = sessionSamples.lastOrNull()
-            if (latest != null && latest.timestampSec < nowSec) {
-                add(LatencyChartPoint(nowSec, latest.rttMs.toDouble()))
-            }
-        }
-        SessionLatencySeries(
-            sessionId = session.sessionId,
-            label = session.label,
-            state = session.state,
-            samples = sessionSamples,
-            points = points
-        )
+    val sessionIds = sessions.map { it.sessionId }.toSet()
+    val knownSamples = samples.filter { it.sessionId in sessionIds && it.timestampSec <= nowSec }
+    // Keep the last measured window available for inspection while every connection is offline.
+    val endSec = if (sessions.any { it.state == SessionState.CONNECTED }) {
+        nowSec
+    } else {
+        knownSamples.maxOfOrNull { it.timestampSec } ?: nowSec
     }
-    return LatencyChartData(startSec, nowSec, series)
+    val startSec = endSec - horizonSec
+    val samplesBySession = knownSamples.groupBy { it.sessionId }
+    val series = sessions.flatMap { session ->
+        val connected = session.state == SessionState.CONNECTED
+        val connectionStart = session.connectedSinceMillis
+        val history = samplesBySession[session.sessionId].orEmpty().sortedBy { it.timestampSec }
+        val batches = history.groupBy { sample ->
+            // Older saved samples lack a batch ID. Only identify their current batch when its start is known.
+            sample.connectionStartedAtMillis ?: connectionStart?.takeIf { sample.timestampSec >= it / 1000L }
+        }
+        if (batches.isEmpty()) {
+            return@flatMap listOf(SessionLatencySeries(session.sessionId, session.label, session.state, emptyList(), emptyList()))
+        }
+        batches.map { (batchStart, connectionSamples) ->
+            val live = connected && connectionStart != null && batchStart == connectionStart
+            val sessionSamples = connectionSamples.filter { it.timestampSec >= startSec }
+            val points = buildList {
+                val first = sessionSamples.firstOrNull()
+                val previous = connectionSamples.lastOrNull { it.timestampSec < startSec }
+                if (first != null && previous != null && first.timestampSec > startSec) {
+                    val fraction = (startSec - previous.timestampSec).toDouble() / (first.timestampSec - previous.timestampSec)
+                    val boundaryRtt = previous.rttMs + (first.rttMs - previous.rttMs) * fraction
+                    add(LatencyChartPoint(startSec, boundaryRtt))
+                }
+                sessionSamples.forEach { add(LatencyChartPoint(it.timestampSec, it.rttMs.toDouble())) }
+                val latest = sessionSamples.lastOrNull()
+                if (live && latest != null && latest.timestampSec < endSec) {
+                    add(LatencyChartPoint(endSec, latest.rttMs.toDouble()))
+                }
+            }
+            SessionLatencySeries(
+                sessionId = session.sessionId,
+                label = session.label,
+                state = session.state,
+                samples = sessionSamples,
+                points = points,
+                connectionStartedAtMillis = batchStart,
+                live = live
+            )
+        }
+    }
+    return LatencyChartData(startSec, endSec, series)
 }

@@ -546,7 +546,11 @@ class SshSessionController(
                                     it
                                 }
                             }
-                            repository.appendRttSample(rttMs = rtt, sessionId = sessionId)
+                            repository.appendRttSample(
+                                rttMs = rtt,
+                                sessionId = sessionId,
+                                connectionStartedAtMillis = connectedAt
+                            )
                         } else if (isActive) {
                             repository.appendLog("WARN", "KeepAlive", "$label: 心跳 ${RTT_REPLY_TIMEOUT_NANOS / 1_000_000_000L}s 内未收到服务器回应")
                         }

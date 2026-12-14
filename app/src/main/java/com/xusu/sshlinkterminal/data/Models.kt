@@ -121,7 +121,8 @@ data class RttSample(
     val timestampSec: Long,
     val rttMs: Long,
     val activeSessions: Int,
-    val sessionId: String = ""
+    val sessionId: String = "",
+    val connectionStartedAtMillis: Long? = null
 )
 
 enum class ChartWindowRule {
