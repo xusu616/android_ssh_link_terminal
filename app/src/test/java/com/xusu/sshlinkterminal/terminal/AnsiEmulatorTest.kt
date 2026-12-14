@@ -35,6 +35,43 @@ class AnsiEmulatorTest {
     }
 
     @Test
+    fun `shell autosuggestion is dim while typed command and subsequent text stay normal`() {
+        val emulator = AnsiEmulator(initialCols = 80, initialRows = 10)
+        emulator.feedText("cat\u001B[2m file.txt\u001B[22m!")
+
+        val line = emulator.snapshotLines().single()
+        assertEquals("cat file.txt!", line.plainText)
+        assertEquals(listOf("cat", " file.txt", "!"), line.spans.map { it.text })
+        assertEquals(listOf(false, true, false), line.spans.map { it.style.dim })
+    }
+
+    @Test
+    fun `SGR 22 resets both bold and dim while preserving colors underline and inverse`() {
+        val emulator = AnsiEmulator(initialCols = 80, initialRows = 10)
+        emulator.feedText("\u001B[1;2;4;7;38;2;10;20;30mA\u001B[22mB\u001B[0mC")
+
+        val spans = emulator.snapshotLines().single().spans
+        assertTrue(spans[0].style.bold)
+        assertTrue(spans[0].style.dim)
+        assertFalse(spans[1].style.bold)
+        assertFalse(spans[1].style.dim)
+        assertTrue(spans[1].style.underline)
+        assertTrue(spans[1].style.inverse)
+        assertEquals(0xFF0A141E.toInt(), spans[1].style.fgRgb)
+        assertEquals(TerminalStyle(), spans[2].style)
+    }
+
+    @Test
+    fun `dim style is parsed across network chunks and cleared by SGR reset`() {
+        val emulator = AnsiEmulator(initialCols = 80, initialRows = 10)
+        listOf("cat\u001B[", "2", "m suggestion\u001B[", "0m typed").forEach { emulator.feedText(it) }
+
+        val spans = emulator.snapshotLines().single().spans
+        assertEquals(listOf("cat", " suggestion", " typed"), spans.map { it.text })
+        assertEquals(listOf(false, true, false), spans.map { it.style.dim })
+    }
+
+    @Test
     fun `supports alternate screen buffer restore`() {
         val emulator = AnsiEmulator(initialCols = 40, initialRows = 6)
         emulator.feedText("primary-line\r\n")

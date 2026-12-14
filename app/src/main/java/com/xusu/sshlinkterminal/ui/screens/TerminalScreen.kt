@@ -2809,7 +2809,6 @@ private fun androidx.compose.ui.graphics.drawscope.DrawScope.drawTerminalRenderL
     val defaultFgArgb = 0xFFE2E8F0.toInt()
     val inverseFgFallbackArgb = 0xFF0F172A.toInt()
     val linkFgArgb = 0xFF38BDF8.toInt()
-    val linkColor = Color(linkFgArgb)
     val rowH = size.height
     val cellW = metrics.cellWidthPx
     val nativeCanvas = drawContext.canvas.nativeCanvas
@@ -2819,7 +2818,7 @@ private fun androidx.compose.ui.graphics.drawscope.DrawScope.drawTerminalRenderL
     line.spans.forEach { span ->
         val rawFg = span.style.fgRgb ?: defaultFgArgb
         val rawBg = span.style.bgRgb
-        val fgArgb = when {
+        val baseFgArgb = when {
             span.linkUrl != null -> linkFgArgb
             span.style.inverse -> rawBg ?: inverseFgFallbackArgb
             else -> rawFg
@@ -2829,7 +2828,9 @@ private fun androidx.compose.ui.graphics.drawscope.DrawScope.drawTerminalRenderL
             rawBg != null -> rawBg
             else -> null
         }
-        val fgColor = Color(fgArgb)
+        val baseFgColor = Color(baseFgArgb)
+        val fgColor = if (span.style.dim) baseFgColor.copy(alpha = baseFgColor.alpha * 0.5f) else baseFgColor
+        val fgArgb = fgColor.toArgb()
         val paint = if (span.style.bold) metrics.boldPaint else metrics.normalPaint
         paint.color = fgArgb
 
@@ -2909,7 +2910,7 @@ private fun androidx.compose.ui.graphics.drawscope.DrawScope.drawTerminalRenderL
             if ((span.style.underline || span.linkUrl != null) && spanCols > 0) {
                 val underlineY = (metrics.baselineOffsetPx + metrics.fontPx * 0.14f).coerceAtMost(rowH - 1f)
                 drawLine(
-                    color = if (span.linkUrl != null) linkColor else fgColor,
+                    color = fgColor,
                     start = Offset(startCol * cellW, underlineY),
                     end = Offset(endCol * cellW, underlineY),
                     strokeWidth = (metrics.fontPx * 0.07f).coerceAtLeast(1.2f)
@@ -2965,7 +2966,7 @@ private fun androidx.compose.ui.graphics.drawscope.DrawScope.drawTerminalRenderL
             if ((span.style.underline || span.linkUrl != null) && cursorX > spanStartX) {
                 val underlineY = (metrics.baselineOffsetPx + metrics.fontPx * 0.14f).coerceAtMost(rowH - 1f)
                 drawLine(
-                    color = if (span.linkUrl != null) linkColor else fgColor,
+                    color = fgColor,
                     start = Offset(spanStartX, underlineY),
                     end = Offset(cursorX, underlineY),
                     strokeWidth = (metrics.fontPx * 0.07f).coerceAtLeast(1.2f)
