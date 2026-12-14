@@ -627,18 +627,19 @@ private fun HostProfileCard(
                             onClick = onDisconnect,
                             shape = RoundedCornerShape(12.dp),
                             border = BorderStroke(1.dp, Color(0xFFE57373).copy(alpha = 0.7f)),
-                            modifier = Modifier.height(34.dp)
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 2.dp),
+                            modifier = Modifier.size(width = 90.dp, height = 34.dp)
                         ) {
-                            Icon(Icons.Rounded.Stop, contentDescription = null, tint = Color(0xFFE57373), modifier = Modifier.size(15.dp))
+                            Icon(Icons.Rounded.Stop, contentDescription = null, tint = Color(0xFFE57373), modifier = Modifier.size(16.dp))
                             Spacer(Modifier.width(4.dp))
-                            Text("断开", color = Color(0xFFE57373), fontSize = 12.sp)
+                            Text("断开", color = Color(0xFFE57373), fontSize = 12.sp, maxLines = 1, softWrap = false)
                         }
                     } else {
                         FilledTonalButton(
                             onClick = onOpenTerminal,
                             shape = RoundedCornerShape(12.dp),
                             contentPadding = PaddingValues(horizontal = 12.dp, vertical = 2.dp),
-                            modifier = Modifier.height(34.dp)
+                            modifier = Modifier.size(width = 90.dp, height = 34.dp)
                         ) {
                             Icon(Icons.Rounded.PlayArrow, contentDescription = null, modifier = Modifier.size(16.dp))
                             Spacer(Modifier.width(4.dp))
