@@ -349,7 +349,7 @@ fun DashboardScreen(
                                     val currentRtts = connectedSessions.mapNotNull { it.lastRttMs }
                                     Text(
                                         text = when {
-                                            connectedSessions.isEmpty() -> "已断开 · 灰线表示离线"
+                                            connectedSessions.isEmpty() -> "暂无在线连接"
                                             currentRtts.isEmpty() -> "${connectedSessions.size} 条在线 · 等待心跳采样"
                                             else -> "${connectedSessions.size} 条在线 · 均值 ${String.format(Locale.US, "%.1f", currentRtts.average())}ms"
                                         },
@@ -373,7 +373,7 @@ fun DashboardScreen(
                                 animateAxisSwitch = uiPreferences.chartAxisAnimation,
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .height(190.dp)
+                                    .height(148.dp)
                             )
 
                             Row(

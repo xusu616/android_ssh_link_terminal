@@ -2,19 +2,8 @@ package com.xusu.sshlinkterminal.ui.chart
 
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.tween
-import androidx.compose.foundation.background
-import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.FlowRow
-import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -23,7 +12,6 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.Alignment
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.text.TextStyle
@@ -43,6 +31,7 @@ import com.patrykandpatrick.vico.compose.cartesian.axis.rememberAxisLabelCompone
 import com.patrykandpatrick.vico.compose.cartesian.data.CartesianChartModelProducer
 import com.patrykandpatrick.vico.compose.cartesian.data.CartesianLayerRangeProvider
 import com.patrykandpatrick.vico.compose.cartesian.data.CartesianValueFormatter
+import com.patrykandpatrick.vico.compose.cartesian.data.LineCartesianLayerModel
 import com.patrykandpatrick.vico.compose.cartesian.data.lineSeries
 import com.patrykandpatrick.vico.compose.cartesian.layer.CartesianLayerDimensions
 import com.patrykandpatrick.vico.compose.cartesian.layer.CartesianLayerPadding
@@ -60,7 +49,6 @@ import com.patrykandpatrick.vico.compose.common.component.rememberShapeComponent
 import com.patrykandpatrick.vico.compose.common.data.ExtraStore
 import com.xusu.sshlinkterminal.data.ChartWindowRule
 import com.xusu.sshlinkterminal.data.RttSample
-import com.xusu.sshlinkterminal.data.SessionState
 import com.xusu.sshlinkterminal.ssh.SessionUiSnapshot
 import kotlinx.coroutines.delay
 import java.time.Instant
@@ -198,7 +186,7 @@ fun SshLatencyChart(
         modelProducer.runTransaction {
             lineSeries {
                 measuredSeries.forEach { connection ->
-                    series(connection.samples.map { it.timestampSec }, connection.samples.map { it.rttMs })
+                    series(connection.points.map { it.timestampSec }, connection.points.map { it.rttMs })
                 }
                 if (chartData.showOfflineBaseline) {
                     // This is an offline indicator, never a synthetic RTT measurement or persisted sample.
@@ -255,10 +243,23 @@ fun SshLatencyChart(
     val chartLines = measuredSeries.map { connection ->
         val color = sessionColors.getValue(connection.sessionId)
         val point = rememberShapeComponent(fill = Fill(color), shape = CircleShape)
+        val pointProvider = remember(connection.samples, point) {
+            val measuredTimes = connection.samples.map { it.timestampSec.toDouble() }.toSet()
+            val measuredPoint = LineCartesianLayer.Point(point, 3.dp)
+            object : LineCartesianLayer.PointProvider {
+                override fun getPoint(
+                    entry: LineCartesianLayerModel.Entry,
+                    seriesIndex: Int,
+                    extraStore: ExtraStore
+                ): LineCartesianLayer.Point? = if (entry.x in measuredTimes) measuredPoint else null
+
+                override fun getLargestPoint(extraStore: ExtraStore): LineCartesianLayer.Point = measuredPoint
+            }
+        }
         LineCartesianLayer.rememberLine(
             fill = LineCartesianLayer.LineFill.single(Fill(color)),
             stroke = LineCartesianLayer.LineStroke.Continuous(thickness = 2.dp, cap = StrokeCap.Round),
-            pointProvider = LineCartesianLayer.PointProvider.single(LineCartesianLayer.Point(point, 3.dp))
+            pointProvider = pointProvider
         )
     }.toMutableList()
     if (chartData.showOfflineBaseline) {
@@ -268,71 +269,48 @@ fun SshLatencyChart(
         )
     }
 
-    Column(modifier = modifier, verticalArrangement = Arrangement.spacedBy(6.dp)) {
-        CartesianChartHost(
-            chart = rememberCartesianChart(
-                rememberLineCartesianLayer(
-                    rangeProvider = rangeProvider,
-                    lineProvider = LineCartesianLayer.LineProvider.series(chartLines)
-                ),
-                startAxis = VerticalAxis.rememberStart(
-                    guideline = null,
-                    label = rememberAxisLabelComponent(
-                        overflow = TextOverflow.Visible,
-                        style = TextStyle(fontSize = 10.sp, color = axisLabelColor)
-                    ),
-                    size = BaseAxis.Size.Fixed(54.dp),
-                    valueFormatter = yFormatter
-                ),
-                bottomAxis = HorizontalAxis.rememberBottom(
-                    line = null,
-                    guideline = null,
-                    label = rememberAxisLabelComponent(
-                        overflow = TextOverflow.Visible,
-                        style = TextStyle(fontSize = 10.sp, fontWeight = FontWeight.Medium, color = axisLabelColor)
-                    ),
-                    itemPlacer = itemPlacer,
-                    valueFormatter = xFormatter
-                ),
-                layerPadding = { CartesianLayerPadding() },
-                persistentMarkers = {
-                    if (peakSample != null && peakSample.rttMs > 0L) {
-                        peakMarker.at(peakSample.timestampSec.toDouble())
-                    }
-                }
+    CartesianChartHost(
+        chart = rememberCartesianChart(
+            rememberLineCartesianLayer(
+                rangeProvider = rangeProvider,
+                lineProvider = LineCartesianLayer.LineProvider.series(chartLines)
             ),
-            modelProducer = modelProducer,
-            modifier = Modifier.fillMaxWidth().weight(1f),
-            zoomState = rememberVicoZoomState(zoomEnabled = false, initialZoom = Zoom.Content),
-            scrollState = rememberVicoScrollState(scrollEnabled = false),
-            // Animate axis compression/expansion on M/H/D switches when enabled, while keeping live sample appends jitter-free.
-            animationSpec = if (animateAxisSwitch && isWindowTransition) {
-                tween(durationMillis = 360, easing = FastOutSlowInEasing)
-            } else {
-                null
-            },
-            animateIn = false
-        )
-        FlowRow(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-            chartData.sessions.forEach { connection ->
-                val color = if (connection.connected) sessionColors.getValue(connection.sessionId) else OFFLINE_LINE_COLOR
-                val status = when {
-                    connection.state == SessionState.CONNECTING -> "连接中"
-                    connection.state == SessionState.RECONNECTING -> "重连中"
-                    connection.state == SessionState.AWAITING_INPUT || connection.state == SessionState.AWAITING_OAUTH -> "等待认证"
-                    !connection.connected -> "已断开"
-                    connection.samples.isEmpty() -> "等待采样"
-                    else -> "${connection.samples.last().rttMs}ms"
-                }
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Box(Modifier.size(7.dp).background(color, CircleShape))
-                    Spacer(Modifier.width(4.dp))
-                    Text("${connection.label} · $status", color = color, fontSize = 10.sp)
+            startAxis = VerticalAxis.rememberStart(
+                guideline = null,
+                label = rememberAxisLabelComponent(
+                    overflow = TextOverflow.Visible,
+                    style = TextStyle(fontSize = 10.sp, color = axisLabelColor)
+                ),
+                size = BaseAxis.Size.Fixed(54.dp),
+                valueFormatter = yFormatter
+            ),
+            bottomAxis = HorizontalAxis.rememberBottom(
+                line = null,
+                guideline = null,
+                label = rememberAxisLabelComponent(
+                    overflow = TextOverflow.Visible,
+                    style = TextStyle(fontSize = 10.sp, fontWeight = FontWeight.Medium, color = axisLabelColor)
+                ),
+                itemPlacer = itemPlacer,
+                valueFormatter = xFormatter
+            ),
+            layerPadding = { CartesianLayerPadding() },
+            persistentMarkers = {
+                if (peakSample != null && peakSample.rttMs > 0L) {
+                    peakMarker.at(peakSample.timestampSec.toDouble())
                 }
             }
-            if (chartData.showOfflineBaseline) {
-                Text("灰线：离线 / 暂无采样，不代表 0ms", color = OFFLINE_LINE_COLOR, fontSize = 10.sp)
-            }
-        }
-    }
+        ),
+        modelProducer = modelProducer,
+        modifier = modifier,
+        zoomState = rememberVicoZoomState(zoomEnabled = false, initialZoom = Zoom.Content),
+        scrollState = rememberVicoScrollState(scrollEnabled = false),
+        // Animate axis compression/expansion on M/H/D switches when enabled, while keeping live sample appends jitter-free.
+        animationSpec = if (animateAxisSwitch && isWindowTransition) {
+            tween(durationMillis = 360, easing = FastOutSlowInEasing)
+        } else {
+            null
+        },
+        animateIn = false
+    )
 }
