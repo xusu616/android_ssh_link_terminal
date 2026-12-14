@@ -491,15 +491,12 @@ fun MacroEditDialog(
 @Composable
 fun AppearanceSettingsScreen(
     prefs: UiPreferences,
-    guardStatus: GuardStatus,
     onBack: () -> Unit,
     onUpdatePrefs: ((UiPreferences) -> UiPreferences) -> Unit,
     onPickWallpaper: () -> Unit,
     onResetWallpaper: () -> Unit,
     onPickTerminalFont: () -> Unit,
-    onPickTerminalFontChooser: () -> Unit,
-    onRequestShizuku: () -> Unit,
-    onApplyShizukuHarden: () -> Unit
+    onPickTerminalFontChooser: () -> Unit
 ) {
     val context = LocalContext.current
     val density = LocalDensity.current
@@ -511,7 +508,7 @@ fun AppearanceSettingsScreen(
     Scaffold(
         topBar = {
             TopAppBar(
-                title = { Text("设置", fontWeight = FontWeight.Bold) },
+                title = { Text("UI 设置", fontWeight = FontWeight.Bold) },
                 navigationIcon = {
                     IconButton(onClick = onBack) {
                         Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "返回")
@@ -624,17 +621,11 @@ fun AppearanceSettingsScreen(
                 )
             }
 
-            // 2. 终端显示、输入与图标包
+            // 2. 终端显示与图标包
             SettingsGroupCard(
-                title = "终端显示、输入与图标包",
-                subtitle = "输入法模式、字号排版、等宽字体及 Nerd Fonts 图标扩展"
+                title = "终端显示与图标包",
+                subtitle = "字号排版、等宽字体及 Nerd Fonts 图标扩展"
             ) {
-                PrefSwitchRow(
-                    title = "非文本直输模式（类似 Termux）",
-                    subtitle = "将终端输入设置为非文本类型（TYPE_NULL），阻止英文输入法弹出候选框与联想词；需中文输入可使用右上角“命令行输入”",
-                    checked = prefs.terminalNonTextInput,
-                    onCheckedChange = { checked -> onUpdatePrefs { it.copy(terminalNonTextInput = checked) } }
-                )
                 PrefSwitchRow(
                     title = "终端允许左右横向滚动",
                     subtitle = "开启后保持至少 80 列不折行挤压，长命令行可直接左右滑动",
@@ -977,8 +968,52 @@ fun AppearanceSettingsScreen(
                         }
                     }
             }
+        }
+    }
+}
 
-            // 3. 链接策略
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun SettingsScreen(
+    prefs: UiPreferences,
+    guardStatus: GuardStatus,
+    onBack: () -> Unit,
+    onUpdatePrefs: ((UiPreferences) -> UiPreferences) -> Unit,
+    onRequestShizuku: () -> Unit,
+    onApplyShizukuHarden: () -> Unit
+) {
+    Scaffold(
+        topBar = {
+            TopAppBar(
+                title = { Text("设置", fontWeight = FontWeight.Bold) },
+                navigationIcon = {
+                    IconButton(onClick = onBack) {
+                        Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "返回")
+                    }
+                }
+            )
+        }
+    ) { padding ->
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(padding)
+                .verticalScroll(rememberScrollState())
+                .padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(14.dp)
+        ) {
+            SettingsGroupCard(
+                title = "终端输入",
+                subtitle = "输入法与命令行输入行为"
+            ) {
+                PrefSwitchRow(
+                    title = "非文本直输模式（类似 Termux）",
+                    subtitle = "阻止英文输入法弹出候选框与联想词；需中文输入可使用终端右上角的「命令行输入」",
+                    checked = prefs.terminalNonTextInput,
+                    onCheckedChange = { checked -> onUpdatePrefs { it.copy(terminalNonTextInput = checked) } }
+                )
+            }
+
             SettingsGroupCard(
                 title = "链接与授权跳转",
                 subtitle = "自动检测 Tailscale / OAuth 登录链接时的浏览器行为"
@@ -991,7 +1026,6 @@ fun AppearanceSettingsScreen(
                 )
             }
 
-            // 4. 后台守护与 Shizuku
             val shizukuStatusLabel = when {
                 !guardStatus.shizukuInstalled -> "未安装 Shizuku（可选，不影响基础 SSH）"
                 !guardStatus.shizukuRunning -> "Shizuku 已安装，但服务尚未启动"
